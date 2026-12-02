@@ -13634,9 +13634,9 @@ body.theme-super-admin .app-sidebar.icon-only .sidebar-action-row-btn.active:hov
 
 .role-dashboards-view {
   width: 100%;
-  max-width: 1440px;
-  margin: 0 auto;
-  padding: 1rem 1.5rem 3rem;
+  max-width: none;
+  margin: 0;
+  padding: 0.25rem 0 3rem;
   box-sizing: border-box;
 }
 
@@ -28438,9 +28438,9 @@ select.expense-input-control {
 
 .today-dash-root {
   width: 100%;
-  max-width: 1560px;
-  margin: 0 auto;
-  padding: 0 2rem 2.5rem 2rem;
+  max-width: none;
+  margin: 0;
+  padding: 0 0 2.5rem 0;
   display: flex;
   flex-direction: column;
   gap: 1.15rem;

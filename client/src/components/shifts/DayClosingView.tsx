@@ -292,6 +292,14 @@ export const DayClosingView: React.FC<DayClosingViewProps> = ({
 
   // Reject / Recount Modal state
   const [isRejectModalOpen, setIsRejectModalOpen] = useState(false);
+  const [submitConfirmModal, setSubmitConfirmModal] = useState<{
+    open: boolean;
+    date: string;
+    expectedCashMinor: number;
+    actualCashMinor: number;
+    diffMinor: number;
+  } | null>(null);
+  const [approveConfirmId, setApproveConfirmId] = useState<string | null>(null);
   const [rejectTargetId, setRejectTargetId] = useState<string>('');
   const [rejectReason, setRejectReason] = useState<string>('');
   const [rejecting, setRejecting] = useState(false);
@@ -889,12 +897,12 @@ export const DayClosingView: React.FC<DayClosingViewProps> = ({
     if (!preview) return;
 
     if (preview.status === 'approved' || preview.status === 'closed') {
-      alert('This business date is already approved and sealed.');
+      setError('This business date is already approved and sealed.');
       return;
     }
 
     if (isNaN(parseFloat(actualCashStr))) {
-      alert('Please enter a valid actual closing cash amount.');
+      setError('Please enter a valid actual closing cash amount.');
       return;
     }
 
@@ -904,18 +912,22 @@ export const DayClosingView: React.FC<DayClosingViewProps> = ({
 
     // Discrepancy explanation mandatory if there is cash variance
     if (Math.abs(diffMinor) > 0 && closingRemarks.trim().length < 3) {
-      alert(`Cash difference of ${diffMinor >= 0 ? '+' : ''}${fmt(diffMinor)} detected.\n\nPlease provide a brief discrepancy reason in the remarks field before submitting.`);
+      setError(`Cash difference of ${diffMinor >= 0 ? '+' : ''}${fmt(diffMinor)} detected. Please provide a brief discrepancy reason in the remarks field before submitting.`);
       return;
     }
 
-    const confirmMsg =
-      `Submit Day Closing for ${preview.bdate || selectedDate}?\n\n` +
-      `Expected Cash: ${fmt(expectedCashMinor)}\n` +
-      `Counted Cash:  ${fmt(actualCashMinor)}\n` +
-      `Difference:    ${diffMinor >= 0 ? '+' : ''}${fmt(diffMinor)}\n\n` +
-      `This will seal today's register and record cash drawer floats.`;
+    setSubmitConfirmModal({
+      open: true,
+      date: preview.bdate || selectedDate,
+      expectedCashMinor,
+      actualCashMinor,
+      diffMinor,
+    });
+  };
 
-    if (!window.confirm(confirmMsg)) return;
+  const executeSubmitClosing = async () => {
+    if (!preview || !submitConfirmModal) return;
+    const { actualCashMinor } = submitConfirmModal;
 
     try {
       setSubmitting(true);
@@ -931,27 +943,36 @@ export const DayClosingView: React.FC<DayClosingViewProps> = ({
         remarks: closingRemarks.trim(),
         auditSummary: auditData || preview?.audit,
       });
+      setSubmitConfirmModal(null);
       setSuccessMsg(`Day closing submitted successfully! Reference: ${res.dayClosing?.id || 'OK'}`);
       window.dispatchEvent(new Event('day_closing_submitted'));
       await loadPreview();
     } catch (err: any) {
+      setSubmitConfirmModal(null);
       setError(err.message || 'Failed to submit day closing');
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleApproveClosing = async (closingId: string) => {
-    if (!window.confirm('Approve and permanently lock this day closing? All transactions on this date will be sealed.')) return;
+  const handleApproveClosing = (closingId: string) => {
+    setApproveConfirmId(closingId);
+  };
+
+  const executeApproveClosing = async () => {
+    if (!approveConfirmId) return;
+    const closingId = approveConfirmId;
     try {
       setActionLoading(true);
       setError(null);
       await approveDayClosing(closingId);
+      setApproveConfirmId(null);
       setSuccessMsg('Day closing approved and locked successfully!');
       window.dispatchEvent(new Event('day_closing_updated'));
       await loadPreview();
       await loadHistory();
     } catch (err: any) {
+      setApproveConfirmId(null);
       setError(err.message || 'Failed to approve day closing');
     } finally {
       setActionLoading(false);
@@ -4544,6 +4565,218 @@ export const DayClosingView: React.FC<DayClosingViewProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* --------------------------------------------------------------------
+          CUSTOM SUBMIT DAY CLOSING CONFIRMATION MODAL
+          -------------------------------------------------------------------- */}
+      {submitConfirmModal?.open && (
+        <div
+          className="day-closing-modal-backdrop"
+          onClick={() => !submitting && setSubmitConfirmModal(null)}
+        >
+          <div
+            className="day-closing-modal-content"
+            style={{ maxWidth: '460px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="day-closing-modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                <span
+                  style={{
+                    width: '32px',
+                    height: '32px',
+                    borderRadius: '8px',
+                    background: '#f3e8ff',
+                    color: '#5b21b6',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <LockIcon size={17} />
+                </span>
+                <div>
+                  <div className="day-closing-modal-title">Confirm Day Closing</div>
+                  <div style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                    Business Date: <strong>{submitConfirmModal.date}</strong>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setSubmitConfirmModal(null)}
+                style={{ background: 'none', border: 'none', fontSize: '1.2rem', cursor: 'pointer', color: '#94a3b8' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '0.5rem' }}>
+              <div
+                style={{
+                  background: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '12px',
+                  padding: '0.9rem 1rem',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.6rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem', color: '#475569' }}>
+                  <span>Expected Cash</span>
+                  <strong style={{ color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>
+                    {fmt(submitConfirmModal.expectedCashMinor)}
+                  </strong>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.875rem', color: '#475569' }}>
+                  <span>Counted Cash</span>
+                  <strong style={{ color: '#0f172a', fontVariantNumeric: 'tabular-nums' }}>
+                    {fmt(submitConfirmModal.actualCashMinor)}
+                  </strong>
+                </div>
+                <div
+                  style={{
+                    borderTop: '1px dashed #cbd5e1',
+                    paddingTop: '0.55rem',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    fontSize: '0.9rem',
+                  }}
+                >
+                  <span style={{ fontWeight: 600, color: '#334155' }}>Difference</span>
+                  <span
+                    style={{
+                      fontWeight: 700,
+                      fontVariantNumeric: 'tabular-nums',
+                      padding: '0.15rem 0.6rem',
+                      borderRadius: '999px',
+                      background:
+                        submitConfirmModal.diffMinor === 0
+                          ? '#dcfce7'
+                          : submitConfirmModal.diffMinor > 0
+                            ? '#fef3c7'
+                            : '#fee2e2',
+                      color:
+                        submitConfirmModal.diffMinor === 0
+                          ? '#15803d'
+                          : submitConfirmModal.diffMinor > 0
+                            ? '#b45309'
+                            : '#b91c1c',
+                    }}
+                  >
+                    {submitConfirmModal.diffMinor >= 0 ? '+' : ''}
+                    {fmt(submitConfirmModal.diffMinor)}
+                  </span>
+                </div>
+              </div>
+
+              <p style={{ margin: 0, fontSize: '0.82rem', color: '#475569', lineHeight: 1.5 }}>
+                This will seal today&apos;s register and record cash drawer floats.
+              </p>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '0.5rem' }}>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => setSubmitConfirmModal(null)}
+                  className="day-closing-refresh-btn"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={executeSubmitClosing}
+                  style={{
+                    background: '#492539',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '10px',
+                    padding: '0.6rem 1.2rem',
+                    fontWeight: 600,
+                    fontSize: '0.875rem',
+                    cursor: submitting ? 'not-allowed' : 'pointer',
+                    opacity: submitting ? 0.7 : 1,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.45rem',
+                  }}
+                >
+                  <LockIcon size={15} />
+                  <span>{submitting ? 'Submitting...' : 'Submit Day Closing'}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --------------------------------------------------------------------
+          CUSTOM APPROVE & LOCK DAY CLOSING MODAL
+          -------------------------------------------------------------------- */}
+      {approveConfirmId && (
+        <div
+          className="day-closing-modal-backdrop"
+          onClick={() => !actionLoading && setApproveConfirmId(null)}
+        >
+          <div
+            className="day-closing-modal-content"
+            style={{ maxWidth: '440px' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="day-closing-modal-header">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                <LockIcon size={18} style={{ color: '#0f766e' }} />
+                <span className="day-closing-modal-title">Approve &amp; Lock Day Closing</span>
+              </div>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setApproveConfirmId(null)}
+                style={{ background: 'none', border: 'none', fontSize: '1.2rem', cursor: 'pointer', color: '#94a3b8' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            <p style={{ margin: '0.5rem 0 1rem', fontSize: '0.85rem', color: '#475569', lineHeight: 1.5 }}>
+              Approve and permanently lock this day closing? All transactions on this date will be sealed.
+            </p>
+
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.75rem' }}>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={() => setApproveConfirmId(null)}
+                className="day-closing-refresh-btn"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={actionLoading}
+                onClick={executeApproveClosing}
+                style={{
+                  background: '#0f766e',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: '10px',
+                  padding: '0.6rem 1.2rem',
+                  fontWeight: 600,
+                  fontSize: '0.875rem',
+                  cursor: actionLoading ? 'not-allowed' : 'pointer',
+                  opacity: actionLoading ? 0.7 : 1,
+                }}
+              >
+                {actionLoading ? 'Approving...' : 'Approve & Lock'}
+              </button>
+            </div>
           </div>
         </div>
       )}

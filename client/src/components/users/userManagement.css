@@ -11,17 +11,18 @@
    ========================================================================== */
 
 .um-page-wrapper {
-  
+  width: 100%;
   min-height: calc(100vh - 65px);
-  padding: 24px;
+  padding: 0.25rem 0 1.5rem;
   font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   color: #1A1830;
   box-sizing: border-box;
 }
 
 .um-container {
-  max-width: 1200px;
-  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: flex;
   flex-direction: column;
   gap: 24px;

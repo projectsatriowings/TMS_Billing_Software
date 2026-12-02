@@ -15,6 +15,8 @@ import {
   createCounter,
   updateCounter,
   fetchBranches,
+  createBranch,
+  updateBranch,
   fetchBranchCashiers,
   createBranchCashier,
   updateBranchCashier,
@@ -247,24 +249,24 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     return true;
   }, [propStoreManagerEnabled]);
 
-  // Navigation Tabs: 'managers' | 'cashiers' | 'counters'
-  const [activeTab, setActiveTab] = useState<'managers' | 'cashiers' | 'counters'>(() => {
+  // Navigation Tabs: 'managers' | 'branches' | 'cashiers' | 'counters'
+  const [activeTab, setActiveTab] = useState<'managers' | 'branches' | 'cashiers' | 'counters'>(() => {
     const isSmDisabled = typeof window !== 'undefined' && localStorage.getItem('feature_store_manager_enabled') === 'false';
-    if (propStoreManagerEnabled === false || isSmDisabled) return 'cashiers';
+    if (propStoreManagerEnabled === false || isSmDisabled) return 'branches';
     return 'managers';
   });
 
   useEffect(() => {
     if (!isStoreManagerEnabled && activeTab === 'managers') {
-      setActiveTab('cashiers');
+      setActiveTab('branches');
     }
   }, [isStoreManagerEnabled, activeTab]);
 
-  // Sync tab with URL query parameter (?tab=cashiers|counters)
+  // Sync tab with URL query parameter (?tab=managers|branches|cashiers|counters)
   useEffect(() => {
     try {
       const p = new URLSearchParams(window.location.search).get('tab');
-      if (p === 'cashiers' || p === 'counters') {
+      if (p === 'managers' || p === 'branches' || p === 'cashiers' || p === 'counters') {
         setActiveTab(p);
       }
     } catch {}
@@ -272,7 +274,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     const onPop = () => {
       try {
         const p = new URLSearchParams(window.location.search).get('tab');
-        if (p === 'cashiers' || p === 'counters') {
+        if (p === 'managers' || p === 'branches' || p === 'cashiers' || p === 'counters') {
           setActiveTab(p);
         }
       } catch {}
@@ -281,7 +283,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  const handleTabSwitch = (tab: 'managers' | 'cashiers' | 'counters') => {
+  const handleTabSwitch = (tab: 'managers' | 'branches' | 'cashiers' | 'counters') => {
     setActiveTab(tab);
     try {
       const url = new URL(window.location.href);
@@ -376,6 +378,10 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
     if (deleteModal.type === 'manager') {
       setManagers((prev) => prev.filter((m) => m.id !== id));
       setBranches((prev) => prev.map((b) => (b.managerId === id ? { ...b, managerId: null, managerName: null } : b)));
+    } else if (deleteModal.type === 'branch') {
+      setBranches((prev) => prev.filter((b) => b.id !== id));
+      setManagers((prev) => prev.map((m) => (m.branchId === id ? { ...m, branchId: null, branchName: null, branchCode: null } : m)));
+      setCounters((prev) => prev.filter((c) => c.branch.id !== id));
     } else if (deleteModal.type === 'cashier') {
       setCashiers((prev) => prev.filter((c) => c.id !== id));
     } else if (deleteModal.type === 'counter') {
@@ -390,6 +396,13 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
       const mgr = managers.find((m) => m.id === id);
       if (mgr && mgr.status !== 'DISABLED') {
         await handleToggleManagerStatus(mgr);
+      }
+    } else if (deleteModal.type === 'branch') {
+      const br = branches.find((b) => b.id === id);
+      if (br && br.active) {
+        await updateBranch(br.id, { active: false });
+        showToast(`Branch ${br.name} disabled`);
+        await loadAllData();
       }
     } else if (deleteModal.type === 'cashier') {
       const csh = cashiers.find((c) => c.id === id);
@@ -1163,6 +1176,100 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   }, [cashierDrawer.username, cashierDrawer.email, cshUsernameAvail, cshEmailAvail]);
 
   // --------------------------------------------------------------------------
+  // BRANCH MODAL (Create / Edit) & VIEW BRANCH MODAL
+  // --------------------------------------------------------------------------
+  const [branchModal, setBranchModal] = useState<{
+    open: boolean;
+    mode: 'create' | 'edit';
+    branchId?: string;
+    name: string;
+    code: string;
+    address: string;
+    phone: string;
+    active: boolean;
+    managerId: string;
+  }>({
+    open: false,
+    mode: 'create',
+    name: '',
+    code: '',
+    address: '',
+    phone: '',
+    active: true,
+    managerId: '',
+  });
+
+  const [viewBranchModal, setViewBranchModal] = useState<{
+    open: boolean;
+    branch: Branch | null;
+  }>({
+    open: false,
+    branch: null,
+  });
+
+  const openCreateBranchModal = () => {
+    setBranchModal({
+      open: true,
+      mode: 'create',
+      name: '',
+      code: '',
+      address: '',
+      phone: '',
+      active: true,
+      managerId: '',
+    });
+  };
+
+  const openEditBranchModal = (br: Branch) => {
+    setBranchModal({
+      open: true,
+      mode: 'edit',
+      branchId: br.id,
+      name: br.name,
+      code: br.code,
+      address: br.address || '',
+      phone: br.phone || '',
+      active: br.active,
+      managerId: br.managerId || '',
+    });
+  };
+
+  const handleSaveBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!branchModal.name.trim() || !branchModal.code.trim()) {
+      alert('Branch name and code are required.');
+      return;
+    }
+    try {
+      if (branchModal.mode === 'create') {
+        await createBranch({
+          name: branchModal.name.trim(),
+          code: branchModal.code.trim().toUpperCase(),
+          address: branchModal.address.trim() || null,
+          phone: branchModal.phone.trim() || null,
+          active: branchModal.active,
+          managerId: branchModal.managerId || null,
+        });
+        showToast(`Branch ${branchModal.name} created successfully`);
+      } else if (branchModal.branchId) {
+        await updateBranch(branchModal.branchId, {
+          name: branchModal.name.trim(),
+          code: branchModal.code.trim().toUpperCase(),
+          address: branchModal.address.trim() || null,
+          phone: branchModal.phone.trim() || null,
+          active: branchModal.active,
+          managerId: branchModal.managerId || null,
+        });
+        showToast(`Branch ${branchModal.name} updated successfully`);
+      }
+      setBranchModal((b) => ({ ...b, open: false }));
+      await loadAllData();
+    } catch (err: any) {
+      alert(err.message || 'Failed to save branch');
+    }
+  };
+
+  // --------------------------------------------------------------------------
   // COUNTER MODAL (Create / Edit) & VIEW COUNTER MODAL
   // --------------------------------------------------------------------------
   const [counterModal, setCounterModal] = useState<{
@@ -1322,9 +1429,18 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         <header className="um-header-row">
           <div className="um-header-titles">
             <h1>User Management</h1>
-            <p>Manage cashiers and billing counters.</p>
+            <p>Manage store managers, branches, cashiers and billing counters.</p>
           </div>
           <div className="um-header-actions">
+            <button
+              type="button"
+              className="um-btn-base um-btn-secondary"
+              onClick={openCreateBranchModal}
+              aria-label="Create branch"
+            >
+              <Icons.Building />
+              <span>Create branch</span>
+            </button>
             <button
               type="button"
               className="um-btn-base um-btn-primary"
@@ -1358,9 +1474,9 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         </header>
 
         {/* ==================================================================
-            B) TWO STAT CARDS (Cashiers & Counters)
+            B) STAT CARDS (Store Managers, Branches, Cashiers & Counters)
             ================================================================== */}
-        <div className="um-stats-grid" style={{ gridTemplateColumns: isStoreManagerEnabled ? 'repeat(3, 1fr)' : 'repeat(2, 1fr)' }}>
+        <div className="um-stats-grid" style={{ gridTemplateColumns: isStoreManagerEnabled ? 'repeat(4, 1fr)' : 'repeat(3, 1fr)' }}>
           {/* 1. Store Managers */}
           {isStoreManagerEnabled && (
             <div className="um-stat-card">
@@ -1372,10 +1488,24 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               </div>
               <div className="um-stat-value">{displayManagersTotal}</div>
               <div className="um-stat-hint">
-                {displayManagersAssigned} active
+                {displayManagersAssigned} assigned · {displayManagersUnassigned} unassigned
               </div>
             </div>
           )}
+
+          {/* 2. Branches */}
+          <div className="um-stat-card">
+            <div className="um-stat-card-header">
+              <div className="um-stat-icon-tile blue">
+                <Icons.Building />
+              </div>
+              <span className="um-stat-label">Branches</span>
+            </div>
+            <div className="um-stat-value">{displayBranchesTotal}</div>
+            <div className="um-stat-hint">
+              {displayBranchesActive} active · {displayBranchesInactive} inactive
+            </div>
+          </div>
 
           {/* 2. Cashiers */}
           <div className="um-stat-card">
@@ -1422,6 +1552,16 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               <span className="um-tab-badge">{displayManagersTotal}</span>
             </button>
           )}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === 'branches'}
+            className={`um-tab-btn ${activeTab === 'branches' ? 'active' : ''}`}
+            onClick={() => handleTabSwitch('branches')}
+          >
+            <span>Branches</span>
+            <span className="um-tab-badge">{displayBranchesTotal}</span>
+          </button>
           <button
             type="button"
             role="tab"
@@ -1661,6 +1801,139 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
         )}
 
         {/* ==================================================================
+            TAB: BRANCHES
+            ================================================================== */}
+        {activeTab === 'branches' && (
+          <div className="um-card">
+            <div className="um-table-container">
+              <table className="um-table">
+                <thead>
+                  <tr>
+                    <th>Branch</th>
+                    <th>Code</th>
+                    <th>Store Manager</th>
+                    <th>Counters</th>
+                    <th>Status</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {branches.length === 0 ? (
+                    <tr>
+                      <td colSpan={6}>
+                        <div className="um-empty-state">
+                          <h3 className="um-empty-title">No branches found</h3>
+                          <p className="um-empty-sub">Click "Create branch" to add your first branch.</p>
+                        </div>
+                      </td>
+                    </tr>
+                  ) : (
+                    branches.map((br) => {
+                      const countersTotal = br.countersTotal ?? (Array.isArray(br.counters) ? br.counters.length : 1);
+                      const countersActive = br.countersActive ?? (br.active ? countersTotal : 0);
+
+                      return (
+                        <tr key={br.id}>
+                          <td>
+                            <div className="um-branch-cell">
+                              <span className="um-branch-name">{br.name}</span>
+                              <span style={{ fontSize: '13px', color: '#5F5B76' }}>
+                                {formatCreatedDate(br.createdAt)}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <span className="um-mono-chip">{br.code}</span>
+                          </td>
+                          <td>
+                            {br.managerName ? (
+                              <div className="um-user-col">
+                                <div className="um-avatar-initials sm">{getInitials(br.managerName)}</div>
+                                <div className="um-user-info">
+                                  <span className="um-user-name" style={{ fontSize: '13.5px' }}>{br.managerName}</span>
+                                  <span className="um-user-sub" style={{ fontSize: '12.5px' }}>
+                                    {br.managerEmail || (br.managerUsername ? `@${br.managerUsername}` : '')}
+                                  </span>
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="um-warning-text">
+                                <Icons.AlertCircle />
+                                <span>Not assigned</span>
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            <span style={{ color: '#1A1830', fontWeight: 500 }}>
+                              {countersTotal} total · {countersActive} active
+                            </span>
+                          </td>
+                          <td>
+                            <span className={`um-status-pill ${br.active ? 'active' : 'inactive'}`}>
+                              <span className="um-status-dot" />
+                              <span>{br.active ? 'Active' : 'Inactive'}</span>
+                            </span>
+                          </td>
+                          <td>
+                            <div className="um-row-actions">
+                              <button
+                                type="button"
+                                className="um-action-btn view"
+                                onClick={() => setViewBranchModal({ open: true, branch: br })}
+                                aria-label="View branch"
+                                title="View branch"
+                              >
+                                <Icons.Eye />
+                                <span className="um-tooltip">View branch</span>
+                              </button>
+                              <button
+                                type="button"
+                                className="um-action-btn edit"
+                                onClick={() => openEditBranchModal(br)}
+                                aria-label="Edit branch"
+                                title="Edit branch"
+                              >
+                                <Icons.Pencil />
+                                <span className="um-tooltip">Edit branch</span>
+                              </button>
+                              {isStoreManagerEnabled && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn manager"
+                                  onClick={() => openAddManagerDrawer(br.id)}
+                                  aria-label={br.managerName ? `Change manager (${br.managerName})` : 'Assign manager'}
+                                  title={br.managerName ? `Change manager (${br.managerName})` : 'Assign manager'}
+                                >
+                                  <Icons.UserPlus />
+                                  <span className="um-tooltip">{br.managerName ? 'Change manager' : 'Assign manager'}</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="um-action-btn delete"
+                                onClick={() => handleOpenDelete('branch', br.id, br.name, br.code)}
+                                aria-label={`Delete ${br.name}`}
+                                title="Delete branch"
+                              >
+                                <Icons.Trash />
+                                <span className="um-tooltip">Delete branch</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="um-footer-strip">
+              <span>{branches.length} branches</span>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================
             TAB 2: CASHIERS
             ================================================================== */}
         {activeTab === 'cashiers' && (
@@ -1868,12 +2141,26 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 <input
                   type="text"
                   className="um-search-input"
-                  placeholder="Search by counter name, code, or login"
+                  placeholder="Search by counter name, code, login or branch"
                   value={cntSearch}
                   onChange={(e) => setCntSearch(e.target.value)}
                   aria-label="Search counters"
                 />
               </div>
+
+              <select
+                className="um-select"
+                value={cntBranchFilter}
+                onChange={(e) => setCntBranchFilter(e.target.value)}
+                aria-label="Filter counters by branch"
+              >
+                <option value="ALL">All branches</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
 
               <select
                 className="um-select"
@@ -1902,7 +2189,9 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 <thead>
                   <tr>
                     <th>Counter</th>
+                    <th>Branch</th>
                     <th>Counter Login</th>
+                    <th>Branch Manager</th>
                     <th>Status</th>
                     <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
@@ -1910,7 +2199,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 <tbody>
                   {filteredCounters.length === 0 ? (
                     <tr>
-                      <td colSpan={4}>
+                      <td colSpan={6}>
                         <div className="um-empty-state">
                           <h3 className="um-empty-title">No counters found</h3>
                           <p className="um-empty-sub">Create your checkout counters to start billing.</p>
@@ -1956,6 +2245,21 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                           </div>
                         </td>
 
+                        {/* Branch + inactive warning */}
+                        <td>
+                          <div className="um-branch-cell">
+                            <span className="um-branch-name">{cnt.branch.name}</span>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                              <span className="um-mono-chip">{cnt.branch.code}</span>
+                              {!cnt.branch.active && (
+                                <span style={{ color: '#B42318', fontSize: '12px', fontWeight: 600 }}>
+                                  Branch inactive
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+
                         {/* Counter Login */}
                         <td>
                           {cnt.loginUsername ? (
@@ -1964,6 +2268,18 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                             </span>
                           ) : (
                             <span style={{ color: '#8C88A2' }}>—</span>
+                          )}
+                        </td>
+
+                        {/* Branch Manager */}
+                        <td>
+                          {cnt.manager ? (
+                            <span style={{ fontWeight: 600, color: '#1A1830' }}>{cnt.manager.name}</span>
+                          ) : (
+                            <span className="um-warning-text">
+                              <Icons.AlertCircle />
+                              <span>Not assigned</span>
+                            </span>
                           )}
                         </td>
 
@@ -2928,6 +3244,192 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                   type="button"
                   className="um-btn-base um-btn-primary"
                   onClick={() => setViewCounterModal({ open: false, counter: null })}
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================
+            MODAL: CREATE / EDIT BRANCH
+            ================================================================== */}
+        {branchModal.open && (
+          <div className="um-modal-overlay" role="presentation">
+            <div className="um-modal-card" role="dialog" aria-modal="true">
+              <div className="um-modal-header">
+                <h3 className="um-modal-title">
+                  {branchModal.mode === 'create' ? 'Create branch' : 'Edit branch'}
+                </h3>
+                <button
+                  type="button"
+                  className="um-drawer-close-btn"
+                  onClick={() => setBranchModal((b) => ({ ...b, open: false }))}
+                >
+                  <Icons.Close />
+                </button>
+              </div>
+              <form onSubmit={handleSaveBranch}>
+                <div className="um-modal-body">
+                  <div className="um-form-group">
+                    <label className="um-form-label">Branch Name *</label>
+                    <input
+                      type="text"
+                      className="um-form-input"
+                      placeholder="e.g. Main Store"
+                      value={branchModal.name}
+                      onChange={(e) => setBranchModal({ ...branchModal, name: e.target.value })}
+                      required
+                    />
+                  </div>
+
+                  <div className="um-form-group">
+                    <label className="um-form-label">Branch Code *</label>
+                    <input
+                      type="text"
+                      className="um-form-input mono"
+                      placeholder="e.g. MAIN"
+                      value={branchModal.code}
+                      onChange={(e) => setBranchModal({ ...branchModal, code: e.target.value.toUpperCase() })}
+                      required
+                    />
+                  </div>
+
+                  {isStoreManagerEnabled && (
+                    <div className="um-form-group">
+                      <label className="um-form-label">Store Manager</label>
+                      <select
+                        className="um-select"
+                        value={branchModal.managerId}
+                        onChange={(e) => setBranchModal({ ...branchModal, managerId: e.target.value })}
+                      >
+                        <option value="">No manager (unassigned)</option>
+                        {managers.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.name} ({m.username ? `@${m.username}` : m.email})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="um-form-group">
+                    <label className="um-form-label">Address</label>
+                    <input
+                      type="text"
+                      className="um-form-input"
+                      placeholder="Street, locality, city"
+                      value={branchModal.address}
+                      onChange={(e) => setBranchModal({ ...branchModal, address: e.target.value })}
+                    />
+                  </div>
+
+                  <div className="um-form-group">
+                    <label className="um-form-label">Phone</label>
+                    <input
+                      type="tel"
+                      className="um-form-input"
+                      placeholder="+91 98765 43210"
+                      value={branchModal.phone}
+                      onChange={(e) => setBranchModal({ ...branchModal, phone: e.target.value })}
+                    />
+                  </div>
+
+                  <label className="um-checkbox-label">
+                    <input
+                      type="checkbox"
+                      className="um-checkbox-input"
+                      checked={branchModal.active}
+                      onChange={(e) => setBranchModal({ ...branchModal, active: e.target.checked })}
+                    />
+                    <div className="um-checkbox-text">
+                      <span className="um-checkbox-title">Active branch</span>
+                      <span className="um-checkbox-hint">Inactive branches cannot process transactions.</span>
+                    </div>
+                  </label>
+                </div>
+                <div className="um-modal-footer">
+                  <button
+                    type="button"
+                    className="um-btn-base um-btn-secondary"
+                    onClick={() => setBranchModal((b) => ({ ...b, open: false }))}
+                  >
+                    Cancel
+                  </button>
+                  <button type="submit" className="um-btn-base um-btn-primary">
+                    {branchModal.mode === 'create' ? 'Create branch' : 'Save branch'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================
+            MODAL: VIEW BRANCH DETAILS
+            ================================================================== */}
+        {viewBranchModal.open && viewBranchModal.branch && (
+          <div className="um-modal-overlay" role="presentation">
+            <div className="um-modal-card" role="dialog" aria-modal="true">
+              <div className="um-modal-header">
+                <h3 className="um-modal-title">{viewBranchModal.branch.name}</h3>
+                <button
+                  type="button"
+                  className="um-drawer-close-btn"
+                  onClick={() => setViewBranchModal({ open: false, branch: null })}
+                >
+                  <Icons.Close />
+                </button>
+              </div>
+              <div className="um-modal-body">
+                <div>
+                  <span style={{ fontSize: '12px', color: '#5F5B76', fontWeight: 600 }}>CODE</span>
+                  <div><span className="um-mono-chip">{viewBranchModal.branch.code}</span></div>
+                </div>
+                <div>
+                  <span style={{ fontSize: '12px', color: '#5F5B76', fontWeight: 600 }}>STATUS</span>
+                  <div>
+                    <span className={`um-status-pill ${viewBranchModal.branch.active ? 'active' : 'inactive'}`}>
+                      <span className="um-status-dot" />
+                      <span>{viewBranchModal.branch.active ? 'Active' : 'Inactive'}</span>
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <span style={{ fontSize: '12px', color: '#5F5B76', fontWeight: 600 }}>STORE MANAGER</span>
+                  <div>
+                    {viewBranchModal.branch.managerName ? (
+                      <span style={{ fontWeight: 600 }}>{viewBranchModal.branch.managerName}</span>
+                    ) : (
+                      <span className="um-warning-text"><Icons.AlertCircle /> Not assigned</span>
+                    )}
+                  </div>
+                </div>
+                {viewBranchModal.branch.address && (
+                  <div>
+                    <span style={{ fontSize: '12px', color: '#5F5B76', fontWeight: 600 }}>ADDRESS</span>
+                    <div style={{ color: '#1A1830' }}>{viewBranchModal.branch.address}</div>
+                  </div>
+                )}
+                {viewBranchModal.branch.phone && (
+                  <div>
+                    <span style={{ fontSize: '12px', color: '#5F5B76', fontWeight: 600 }}>PHONE</span>
+                    <div style={{ color: '#1A1830' }}>{viewBranchModal.branch.phone}</div>
+                  </div>
+                )}
+                <div>
+                  <span style={{ fontSize: '12px', color: '#5F5B76', fontWeight: 600 }}>COUNTERS</span>
+                  <div style={{ color: '#1A1830' }}>
+                    {viewBranchModal.branch.countersTotal ?? 1} total · {viewBranchModal.branch.countersActive ?? 1} active
+                  </div>
+                </div>
+              </div>
+              <div className="um-modal-footer">
+                <button
+                  type="button"
+                  className="um-btn-base um-btn-primary"
+                  onClick={() => setViewBranchModal({ open: false, branch: null })}
                 >
                   Close
                 </button>

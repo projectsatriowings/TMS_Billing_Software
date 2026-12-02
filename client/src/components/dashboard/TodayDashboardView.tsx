@@ -1748,13 +1748,13 @@ export const TodayDashboardView: React.FC<TodayDashboardViewProps> = ({
                   );
                 })
               ) : (
-                <div className="empty-sub-card">No active counters configured.</div>
+                <div className="empty-sub-card">No active counters configured for this branch.</div>
               )}
             </div>
 
             <div className="counter-total-row-bento">
               <div className="counter-total-left">
-                <span className="counter-total-label">Total Collections</span>
+                <span className="counter-total-label">Branch Total</span>
                 <span className="counter-total-meta">
                   Across {countersToday?.counters?.length || 0} active {countersToday?.counters?.length === 1 ? 'counter' : 'counters'}
                 </span>

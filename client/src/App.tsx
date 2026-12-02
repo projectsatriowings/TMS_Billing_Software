@@ -9828,6 +9828,26 @@ export function App() {
 
                   {!isSidebarCollapsed && isInventoryOpen && (
                     <div className="sidebar-sub-items">
+                      {isModuleVisible('inventory.transfers') && (
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'stock-transfer' ? 'active' : ''}`}
+                          onClick={() => {
+                            setActiveTab('stock-transfer');
+                          }}
+                          title="Stock Transfer"
+                        >
+                          <span className="nav-icon">
+                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                              <polyline points="17 1 21 5 17 9" />
+                              <path d="M3 11V9a4 4 0 0 1 4-4h14" />
+                              <polyline points="7 23 3 19 7 15" />
+                              <path d="M21 13v2a4 4 0 0 1-4 4H3" />
+                            </svg>
+                          </span>
+                          <span className="nav-text">Stock Transfer</span>
+                        </button>
+                      )}
                       {isModuleVisible('inventory.adjustment') && (
                         <button
                           type="button"
@@ -10338,6 +10358,29 @@ export function App() {
             )}
             {displayTab === 'pos' || activeTab === 'pos' ? (
               <div className="top-pos-header-left">
+                <Tooltip label={`Store Branch: ${currentBranchName} (${currentBranchCode})`} position="bottom">
+                  <div
+                    className="top-pos-bento-badge top-pos-branch-badge"
+                    onClick={() => showToast(`Store Branch: ${currentBranchName} (${currentBranchCode})`, 'info')}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Branch: ${currentBranchName} (${currentBranchCode})`}
+                  >
+                    <div className="top-pos-badge-icon branch">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                        <circle cx="12" cy="10" r="3" />
+                      </svg>
+                    </div>
+                    <div className="top-pos-badge-text">
+                      <span className="top-pos-badge-label">Branch</span>
+                      <div className="top-pos-badge-val-row">
+                        <span className="top-pos-badge-val">{currentBranchName}</span>
+                        <span className="top-pos-code-tag">{currentBranchCode}</span>
+                      </div>
+                    </div>
+                  </div>
+                </Tooltip>
                 {renderPosCounterBadge()}
 
               </div>
@@ -10351,6 +10394,23 @@ export function App() {
                     Live POS transactions, receipts & customer returns
                   </span>
                 </div>
+                <Tooltip label={`Store Branch: ${currentBranchName} (${currentBranchCode})`} position="bottom">
+                  <div className="top-pos-bento-badge top-pos-branch-badge" aria-label={`Store Branch: ${currentBranchName} (${currentBranchCode})`}>
+                    <div className="top-pos-badge-icon branch">
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                        <circle cx="12" cy="10" r="3" />
+                      </svg>
+                    </div>
+                    <div className="top-pos-badge-text">
+                      <span className="top-pos-badge-label">Branch</span>
+                      <div className="top-pos-badge-val-row">
+                        <span className="top-pos-badge-val">{currentBranchName}</span>
+                        <span className="top-pos-code-tag">{currentBranchCode}</span>
+                      </div>
+                    </div>
+                  </div>
+                </Tooltip>
                 {renderPosCounterBadge()}
               </div>
             ) : (displayTab === 'shifts' || activeTab === 'shifts') && user?.role === 'cashier' ? (
@@ -10364,6 +10424,23 @@ export function App() {
                   </span>
                 </div>
                 <div className="top-shifts-badges-row">
+                  <Tooltip label={`Store Branch: ${currentBranchName} (${currentBranchCode})`} position="bottom">
+                    <div className="top-pos-bento-badge top-pos-branch-badge" aria-label={`Store Branch: ${currentBranchName} (${currentBranchCode})`}>
+                      <div className="top-pos-badge-icon branch">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                          <circle cx="12" cy="10" r="3" />
+                        </svg>
+                      </div>
+                      <div className="top-pos-badge-text">
+                        <span className="top-pos-badge-label">Branch</span>
+                        <div className="top-pos-badge-val-row">
+                          <span className="top-pos-badge-val">{currentBranchName}</span>
+                          <span className="top-pos-code-tag">{currentBranchCode}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </Tooltip>
                   {renderPosCounterBadge()}
                 </div>
               </div>
@@ -10465,6 +10542,15 @@ export function App() {
                 </button>
               )}
 
+
+              {(user.role === 'owner' || String(user.role).toUpperCase() === 'SUPER_ADMIN') && branches.length > 0 && (
+                <BranchSelector
+                  branches={branches}
+                  selectedBranch={selectedBranchScope}
+                  onSelectBranch={handleGlobalBranchChange}
+                  canAccessOverall={user.role === 'owner' || String(user.role).toUpperCase() === 'SUPER_ADMIN'}
+                />
+              )}
 
               {/* Developer Mode Header Indicator */}
               <DeveloperModeIndicator

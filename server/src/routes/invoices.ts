@@ -57,6 +57,35 @@ export function registerInvoices(r: Router) {
       params.push(scope.branchId);
     }
 
+    // Cashiers / Counter users only see bills generated from their active counter
+    const roleLower = String(ctx.user!.role || '').toLowerCase();
+    if (roleLower === 'cashier' || roleLower === 'counter') {
+      const openShift = await ctx.db.one<any>(
+        `SELECT counter_id, counter FROM shifts
+         WHERE tenant_id = ? AND user_id = ? AND status = 'open'
+         ORDER BY opened_at DESC LIMIT 1`,
+        [tenantId, ctx.user!.id],
+      );
+      const activeCounterId =
+        openShift?.counterId || openShift?.counter_id || (ctx.query.counterId as string) || ctx.user!.counterId || null;
+      const activeCounterCode =
+        openShift?.counter || (ctx.query.counter as string) || ctx.user!.assignedCounter || null;
+
+      if (activeCounterId && activeCounterCode) {
+        sql += ' AND (i.counter_id = ? OR upper(i.counter) = upper(?))';
+        params.push(activeCounterId, activeCounterCode);
+      } else if (activeCounterId) {
+        sql += ' AND i.counter_id = ?';
+        params.push(activeCounterId);
+      } else if (activeCounterCode) {
+        sql += ' AND upper(i.counter) = upper(?)';
+        params.push(activeCounterCode);
+      } else {
+        sql += ' AND i.created_by = ?';
+        params.push(ctx.user!.id);
+      }
+    }
+
     if (q) {
       sql += ' AND (lower(i.number) LIKE ? OR lower(COALESCE(i.customer_name, \'\')) LIKE ? OR i.customer_phone LIKE ?)';
       params.push(`%${q}%`, `%${q}%`, `%${q}%`);
@@ -655,29 +684,40 @@ export function registerInvoices(r: Router) {
 
       // 0. Auto-enroll new customer if phone was given at counter and party does not exist yet
       if (!partyId && cleanPhoneDigits && cleanPhoneDigits.length >= 7) {
+        const trimmedPhone = (customerPhone || cleanPhoneDigits).trim();
         const existingParty = await q.one<{ id: string }>(
           `SELECT id FROM parties 
-           WHERE tenant_id = ? AND branch_id = ? AND type = 'customer' 
-             AND (phone = ? OR REPLACE(phone, ' ', '') LIKE ? OR phone LIKE ?) 
+           WHERE tenant_id = ? AND type = 'customer' 
+             AND (TRIM(phone) = ? OR REPLACE(phone, ' ', '') LIKE ? OR phone LIKE ?) 
+           ORDER BY (branch_id = ?) DESC
            LIMIT 1`,
-          [tenantId, invoiceBranchId, (customerPhone || cleanPhoneDigits).trim(), `%${cleanPhoneDigits}`, `%${cleanPhoneDigits}`]
+          [tenantId, trimmedPhone, `%${cleanPhoneDigits}`, `%${cleanPhoneDigits}`, invoiceBranchId]
         );
         if (existingParty) {
           partyId = existingParty.id;
         } else {
-          isNewCustomer = true;
           const newCustId = newId('p');
           const assignedCustName = (customerName && customerName.trim() && !customerName.toLowerCase().includes('walk-in'))
             ? customerName.trim()
             : `Customer ${cleanPhoneDigits.slice(-4)}`;
 
-          await q.exec(
+          const inserted = await q.exec(
             `INSERT INTO parties (
               id, tenant_id, branch_id, type, name, phone, state_code, loyalty_points, active, custom
-            ) VALUES (?, ?, ?, 'customer', ?, ?, ?, 0, true, '{}'::jsonb)`,
-            [newCustId, tenantId, invoiceBranchId, assignedCustName, (customerPhone || cleanPhoneDigits).trim(), shop.stateCode ?? shop.state_code ?? '33']
+            ) VALUES (?, ?, ?, 'customer', ?, ?, ?, 0, true, '{}'::jsonb)
+            ON CONFLICT DO NOTHING`,
+            [newCustId, tenantId, invoiceBranchId, assignedCustName, trimmedPhone, shop.stateCode ?? shop.state_code ?? '33']
           );
-          partyId = newCustId;
+          if (inserted > 0) {
+            isNewCustomer = true;
+            partyId = newCustId;
+          } else {
+            const raceParty = await q.one<{ id: string }>(
+              `SELECT id FROM parties WHERE tenant_id = ? AND type = 'customer' AND TRIM(phone) = ? LIMIT 1`,
+              [tenantId, trimmedPhone]
+            );
+            if (raceParty) partyId = raceParty.id;
+          }
         }
       }
 

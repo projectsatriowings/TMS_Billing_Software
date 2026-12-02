@@ -309,6 +309,12 @@ export function createHandler(opts: ServerOptions): http.RequestListener {
         let duplicateMsg = 'This record already exists';
         if (err.constraint === 'invoices_number_uq') {
           duplicateMsg = 'An invoice with this number already exists. Please retry.';
+        } else if (err.constraint === 'invoices_client_uq') {
+          duplicateMsg = 'This invoice was already submitted.';
+        } else if (err.constraint === 'parties_phone_customer_uq') {
+          duplicateMsg = 'A customer with this phone number already exists.';
+        } else if (err.constraint === 'parties_gstin_supplier_uq') {
+          duplicateMsg = 'A supplier with this GSTIN already exists.';
         } else if (err.constraint === 'expenses_tenant_num_uq') {
           duplicateMsg = 'An expense with this number already exists. Please retry.';
         } else if (err.constraint === 'users_email_uq') {
