@@ -15226,6 +15226,7 @@ export function App() {
                       <table className="data-table">
                         <thead>
                           <tr>
+                            <th className="col-nowrap col-sticky-img">Image</th>
                             <th className="col-product-name col-sticky-name">Product Name</th>
                             <th className="col-nowrap">Category / Subcategory</th>
                             <th className="col-nowrap">HSN / SAC</th>
@@ -15244,6 +15245,90 @@ export function App() {
                           {paginatedMasterItems.map((i) => (
                             <React.Fragment key={i.id}>
                               <tr style={{ opacity: i.active === false ? 0.75 : 1 }}>
+                                <td className="col-nowrap col-sticky-img" style={{ padding: '0.5rem 0.6rem', verticalAlign: 'middle' }}>
+                                  {(() => {
+                                    const imgSrc = i.imageUrl || (i as any).image || '';
+                                    const words = String(i.name || '').trim().split(/\s+/).filter(Boolean);
+                                    const initials = words.length >= 2
+                                      ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+                                      : (words[0]?.slice(0, 2).toUpperCase() || 'PR');
+                                    const palette = [
+                                      { bg: '#EEF2FF', text: '#4338CA', border: '#C7D2FE' },
+                                      { bg: '#FDF2F8', text: '#BE185D', border: '#FBCFE8' },
+                                      { bg: '#ECFDF5', text: '#047857', border: '#A7F3D0' },
+                                      { bg: '#FFF7ED', text: '#C2410C', border: '#FED7AA' },
+                                      { bg: '#F0F9FF', text: '#0369A1', border: '#BAE6FD' },
+                                      { bg: '#F5F3FF', text: '#6D28D9', border: '#DDD6FE' },
+                                    ];
+                                    const hash = String(i.name || '').split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+                                    const tone = palette[hash % palette.length];
+                                    if (imgSrc) {
+                                      return (
+                                        <div style={{ position: 'relative', width: '38px', height: '38px', margin: '0 auto' }}>
+                                          <img
+                                            src={imgSrc}
+                                            alt={i.name}
+                                            style={{
+                                              width: '38px',
+                                              height: '38px',
+                                              objectFit: 'cover',
+                                              borderRadius: '10px',
+                                              border: '1px solid #e2e8f0',
+                                              display: 'block',
+                                            }}
+                                            onError={(e) => {
+                                              const imgEl = e.currentTarget;
+                                              imgEl.style.display = 'none';
+                                              const fallback = imgEl.nextElementSibling as HTMLElement | null;
+                                              if (fallback) fallback.style.display = 'flex';
+                                            }}
+                                          />
+                                          <div
+                                            style={{
+                                              display: 'none',
+                                              width: '38px',
+                                              height: '38px',
+                                              borderRadius: '10px',
+                                              background: tone.bg,
+                                              color: tone.text,
+                                              border: `1px solid ${tone.border}`,
+                                              alignItems: 'center',
+                                              justifyContent: 'center',
+                                              fontSize: '0.78rem',
+                                              fontWeight: 800,
+                                              letterSpacing: '0.5px',
+                                            }}
+                                            title={i.name}
+                                          >
+                                            {initials}
+                                          </div>
+                                        </div>
+                                      );
+                                    }
+                                    return (
+                                      <div
+                                        style={{
+                                          width: '38px',
+                                          height: '38px',
+                                          margin: '0 auto',
+                                          borderRadius: '10px',
+                                          background: tone.bg,
+                                          color: tone.text,
+                                          border: `1px solid ${tone.border}`,
+                                          display: 'flex',
+                                          alignItems: 'center',
+                                          justifyContent: 'center',
+                                          fontSize: '0.78rem',
+                                          fontWeight: 800,
+                                          letterSpacing: '0.5px',
+                                        }}
+                                        title={i.name}
+                                      >
+                                        {initials}
+                                      </div>
+                                    );
+                                  })()}
+                                </td>
                                 <td className="col-product-name col-sticky-name" style={{ fontWeight: 600 }}>
                                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                     <span style={{ color: '#0f172a', fontWeight: 600 }}>{i.name}</span>
@@ -15454,7 +15539,7 @@ export function App() {
                               </tr>
                               {expandedProductIds.has(i.id) && (
                                 <tr key={`variants-subtable-${i.id}`} style={{ background: '#f8fafc' }}>
-                                  <td colSpan={can(user?.role as any, 'purchases') ? 12 : 11} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
+                                  <td colSpan={can(user?.role as any, 'purchases') ? 13 : 12} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
                                     <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.75rem', boxShadow: '0 2px 4px rgba(0,0,0,0.04)' }}>
                                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
                                         <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>

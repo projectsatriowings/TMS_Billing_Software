@@ -1,5 +1,77 @@
 import { handleProductImageError } from '../../imageUtils';
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+
+const PRODUCT_AVATAR_PALETTE = [
+  { bg: '#EEF2FF', text: '#4338CA', border: '#C7D2FE' },
+  { bg: '#FDF2F8', text: '#BE185D', border: '#FBCFE8' },
+  { bg: '#ECFDF5', text: '#047857', border: '#A7F3D0' },
+  { bg: '#FFF7ED', text: '#C2410C', border: '#FED7AA' },
+  { bg: '#F0F9FF', text: '#0369A1', border: '#BAE6FD' },
+  { bg: '#F5F3FF', text: '#6D28D9', border: '#DDD6FE' },
+];
+
+function getProductInitials(name: string): string {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (words.length >= 2) return `${words[0][0]}${words[1][0]}`.toUpperCase();
+  return words[0]?.slice(0, 2).toUpperCase() || 'PR';
+}
+
+function renderProductThumb(name: string, imageUrl?: string | null) {
+  const initials = getProductInitials(name);
+  const hash = String(name || '').split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+  const tone = PRODUCT_AVATAR_PALETTE[hash % PRODUCT_AVATAR_PALETTE.length];
+  const imgSrc = (imageUrl || '').trim();
+
+  const badgeStyle: React.CSSProperties = {
+    width: '38px',
+    height: '38px',
+    margin: '0 auto',
+    borderRadius: '10px',
+    background: tone.bg,
+    color: tone.text,
+    border: `1px solid ${tone.border}`,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontSize: '0.78rem',
+    fontWeight: 800,
+    letterSpacing: '0.5px',
+  };
+
+  if (imgSrc) {
+    return (
+      <div style={{ position: 'relative', width: '38px', height: '38px', margin: '0 auto' }}>
+        <img
+          src={imgSrc}
+          alt={name}
+          style={{
+            width: '38px',
+            height: '38px',
+            objectFit: 'cover',
+            borderRadius: '10px',
+            border: '1px solid #e2e8f0',
+            display: 'block',
+          }}
+          onError={(e) => {
+            const imgEl = e.currentTarget;
+            imgEl.style.display = 'none';
+            const fallback = imgEl.nextElementSibling as HTMLElement | null;
+            if (fallback) fallback.style.display = 'flex';
+          }}
+        />
+        <div style={{ ...badgeStyle, display: 'none' }} title={name}>
+          {initials}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={badgeStyle} title={name}>
+      {initials}
+    </div>
+  );
+}
 import * as XLSX from 'xlsx';
 
 import type { Item, Party, Role, InventoryDashboardStats, InventoryInsights, Category } from '../../api.ts';
@@ -2023,6 +2095,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
               <table className={`inventory-data-table ${isOverviewRefreshing ? 'table-refreshing-dim' : 'skeleton-fade-in'}`}>
                 <thead>
                   <tr>
+                    <th style={{ width: '64px', minWidth: '64px', textAlign: 'center' }} className="col-sticky-img">Image</th>
                     <th style={{ minWidth: '170px' }} className="col-sticky-prod">Product & Identifiers</th>
                     <th style={{ minWidth: '130px', width: '140px', textAlign: 'left', whiteSpace: 'nowrap' }}>Category</th>
                     <th style={{ minWidth: '105px', textAlign: 'center', whiteSpace: 'nowrap' }}>Variants</th>
@@ -2048,6 +2121,9 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                     return (
                       <React.Fragment key={item.id}>
                         <tr className="item-row">
+                          <td style={{ width: '64px', minWidth: '64px', textAlign: 'center', verticalAlign: 'middle' }} className="col-sticky-img">
+                            {renderProductThumb(item.name, (item as any).imageUrl || (item as any).image || matchedGlobal?.imageUrl || (matchedGlobal as any)?.image)}
+                          </td>
                           <td style={{ minWidth: '170px', maxWidth: '240px' }} className="col-sticky-prod">
                             <div className="item-cell-title" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{item.name}</div>
                             <div className="item-cell-sub" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -2222,7 +2298,7 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
                       </tr>
                       {expandedProductIds.has(item.id) && itemVariants.length > 0 && (
                         <tr key={`variants-subtable-${item.id}`} style={{ background: '#f8fafc' }}>
-                          <td colSpan={isAuthorizedForCost ? 10 : 8} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
+                          <td colSpan={isAuthorizedForCost ? 11 : 9} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
                             <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.75rem', boxShadow: '0 2px 4px rgba(0,0,0,0.04)' }}>
                               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
                                 <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -2474,7 +2550,8 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
               <table className="inventory-data-table replenishment-table">
                 <thead>
                   <tr>
-                    <th>Product & Identifiers</th>
+                    <th style={{ width: '64px', minWidth: '64px', textAlign: 'center' }} className="col-sticky-img">Image</th>
+                    <th className="col-sticky-prod">Product & Identifiers</th>
                     <th style={{ minWidth: '140px', width: '150px', textAlign: 'left', whiteSpace: 'nowrap' }}>Category</th>
                     <th style={{ textAlign: 'right' }}>Current Stock</th>
                     <th style={{ textAlign: 'right' }}>Reorder Point</th>
@@ -2506,7 +2583,13 @@ export const InventoryDashboard: React.FC<InventoryDashboardProps> = ({
 
                       return (
                         <tr key={r.itemId}>
-                          <td>
+                          <td style={{ width: '64px', minWidth: '64px', textAlign: 'center', verticalAlign: 'middle' }} className="col-sticky-img">
+                            {renderProductThumb(
+                              r.name,
+                              (r as any).imageUrl || (r as any).image || items?.find((it) => it.id === r.itemId)?.imageUrl,
+                            )}
+                          </td>
+                          <td className="col-sticky-prod">
                             <div className="item-cell-title">{r.name}</div>
                             <div className="item-cell-sub">
                               {r.sku ? `SKU: ${r.sku}` : ''}

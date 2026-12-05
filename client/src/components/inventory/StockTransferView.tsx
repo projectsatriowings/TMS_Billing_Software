@@ -1648,10 +1648,9 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
             borderRadius: '16px',
             border: '1px solid #e2e8f0',
             boxShadow: '0 4px 20px rgba(15, 23, 42, 0.05)',
-            padding: '2rem',
-            maxWidth: '850px',
-            margin: '0 auto',
+            padding: '1.75rem 2rem',
             width: '100%',
+            boxSizing: 'border-box',
           }}
         >
           {/* Header Row */}
@@ -2353,10 +2352,9 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
             borderRadius: '16px',
             border: '1px solid #e2e8f0',
             boxShadow: '0 4px 20px rgba(15, 23, 42, 0.05)',
-            padding: '2rem',
-            maxWidth: '900px',
-            margin: '0 auto',
+            padding: '1.75rem 2rem',
             width: '100%',
+            boxSizing: 'border-box',
           }}
         >
           {/* Header */}

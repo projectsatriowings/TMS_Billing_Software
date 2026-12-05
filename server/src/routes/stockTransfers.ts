@@ -139,17 +139,37 @@ async function resolveDestinationItem(
 
   // Destination does not stock this product yet: create its own record (copy of the source product).
   const newItemId = newId('i');
+  const destBranchRow = await q.one<{ code: string }>('SELECT code FROM branches WHERE id = ? AND tenant_id = ?', [toBranchId, tenantId]);
+  const destBranchCode = String(destBranchRow?.code || toBranchId).replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 6) || 'BR';
+
+  let destSku: string | null = sku || null;
+  if (destSku) {
+    const skuTaken = await q.one('SELECT id FROM items WHERE tenant_id = ? AND lower(sku) = lower(?) LIMIT 1', [tenantId, destSku]);
+    if (skuTaken) {
+      const cand = `${destSku}-${destBranchCode}`;
+      const candTaken = await q.one('SELECT id FROM items WHERE tenant_id = ? AND lower(sku) = lower(?) LIMIT 1', [tenantId, cand]);
+      destSku = candTaken ? `${destSku}-${destBranchCode}-${newItemId.slice(-4)}` : cand;
+    }
+  }
+
+  const srcBarcode = String(src.barcode ?? '').trim();
+  let destBarcode: string | null = srcBarcode || null;
+  if (destBarcode) {
+    const bcTaken = await q.one('SELECT id FROM items WHERE tenant_id = ? AND barcode = ? LIMIT 1', [tenantId, destBarcode]);
+    if (bcTaken) destBarcode = null;
+  }
+
   await q.exec(
     `INSERT INTO items (
        id, tenant_id, branch_id, name, sku, barcode, barcode_type, hsn, unit, category,
        price_minor, wholesale_price_minor, min_wholesale_qty_milli, cost_minor, tax_rate_bp, tax_inclusive, track_stock,
        reorder_milli, preferred_supplier_id, favorite, custom, active, image_url
      )
-     SELECT ?, tenant_id, ?, name, sku, barcode, barcode_type, hsn, unit, category,
+     SELECT ?, tenant_id, ?, name, ?, ?, CASE WHEN ?::text IS NULL THEN NULL ELSE barcode_type END, hsn, unit, category,
             price_minor, wholesale_price_minor, min_wholesale_qty_milli, cost_minor, tax_rate_bp, tax_inclusive, track_stock,
             reorder_milli, preferred_supplier_id, false, custom, true, image_url
      FROM items WHERE id = ? AND tenant_id = ?`,
-    [newItemId, toBranchId, sourceItemId, tenantId],
+    [newItemId, toBranchId, destSku, destBarcode, destBarcode, sourceItemId, tenantId],
   );
   return newItemId;
 }
@@ -170,7 +190,8 @@ async function linkSourceBarcodesToDestination(
     if (taken) continue;
     await q.exec(
       `INSERT INTO product_barcodes (id, tenant_id, branch_id, product_id, barcode, barcode_type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, now())`,
+       VALUES (?, ?, ?, ?, ?, ?, now())
+       ON CONFLICT DO NOTHING`,
       [newId('bc'), tenantId, toBranchId, destItemId, barcode, barcodeType === 'INTERNAL' ? 'INTERNAL' : 'MANUFACTURER'],
     );
   }

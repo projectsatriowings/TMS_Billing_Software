@@ -516,8 +516,6 @@
     z-index: 16 !important;
   }
 
-  .inventory-data-table th.col-sticky-prod,
-  .inventory-data-table td.col-sticky-prod,
   .inventory-data-table th.col-sticky-actions,
   .inventory-data-table td.col-sticky-actions {
     position: static !important;
@@ -525,4 +523,44 @@
     right: auto !important;
     box-shadow: none !important;
   }
+}
+
+/* Lock Image and Product & Identifiers columns while scrolling horizontally */
+.ledger-table-wrap .inventory-data-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
+.inventory-data-table th.col-sticky-img,
+.inventory-data-table td.col-sticky-img {
+  position: sticky !important;
+  left: 0 !important;
+  width: 64px !important;
+  min-width: 64px !important;
+  max-width: 64px !important;
+  z-index: 6 !important;
+  background: #ffffff !important;
+  border-right: none !important;
+  box-shadow: none !important;
+}
+
+.inventory-data-table th.col-sticky-prod,
+.inventory-data-table td.col-sticky-prod {
+  position: sticky !important;
+  left: 64px !important;
+  z-index: 6 !important;
+  background: #ffffff !important;
+  border-right: 1px solid #e2e8f0 !important;
+  box-shadow: 3px 0 8px rgba(15, 23, 42, 0.06) !important;
+}
+
+.inventory-data-table tr:hover td.col-sticky-img,
+.inventory-data-table tr:hover td.col-sticky-prod {
+  background: #faf9ff !important;
+}
+
+.inventory-data-table thead th.col-sticky-img,
+.inventory-data-table thead th.col-sticky-prod {
+  background: #f8fafc !important;
+  z-index: 16 !important;
 }

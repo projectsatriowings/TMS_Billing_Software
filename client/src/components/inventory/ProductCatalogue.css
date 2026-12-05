@@ -309,13 +309,23 @@
   border-spacing: 0 !important;
 }
 
-/* Lock First Column (Image or Product Name) while scrolling horizontally on all viewports */
+/* Lock First Columns (Image + Product Name) while scrolling horizontally on all viewports */
 .product-catalog-table-wrapper th.col-sticky-img,
-.product-catalog-table-wrapper td.col-sticky-img,
+.product-catalog-table-wrapper td.col-sticky-img {
+  position: sticky !important;
+  left: 0 !important;
+  width: 64px !important;
+  min-width: 64px !important;
+  max-width: 64px !important;
+  z-index: 6 !important;
+  background: #ffffff !important;
+  text-align: center !important;
+}
+
 .product-catalog-table-wrapper th.col-sticky-name,
 .product-catalog-table-wrapper td.col-sticky-name {
   position: sticky !important;
-  left: 0 !important;
+  left: 64px !important;
   z-index: 6 !important;
   background: #ffffff !important;
   border-right: 1px solid #e2e8f0 !important;
@@ -334,7 +344,11 @@
   background: #f8fafc !important;
 }
 
-.product-catalog-table-wrapper thead th.col-sticky-img,
+.product-catalog-table-wrapper thead th.col-sticky-img {
+  z-index: 25 !important;
+  background: #f8fafc !important;
+}
+
 .product-catalog-table-wrapper thead th.col-sticky-name {
   z-index: 25 !important;
   background: #f8fafc !important;
