@@ -5,7 +5,9 @@ import { bad, conflict, notFound, V, type Router } from '../http.ts';
 import { generateTemporaryPassword, hashPassword, newId, passwordProblem } from '../security.ts';
 import { parseEmail } from '../shopFields.ts';
 import { j } from '../db/index.ts';
+import { removeUserFromDirectory, syncUserToDirectory } from '../db/tenantManager.ts';
 import { deleteUserSafely } from '../services/userDelete.ts';
+import { assertTenantCapacity } from '../services/subscriptionService.ts';
 
 const view = (u: any) => {
   const parseAllowed = (v: any): string[] | null => {
@@ -79,6 +81,12 @@ export function registerUsers(r: Router) {
 
     const assignedLocation = V.optStr(b.assignedLocation, 'Assigned location', 50) || (isManager ? (ctx.user!.assignedLocation || 'MAIN') : 'MAIN');
     const assignedCounter = V.optStr(b.assignedCounter, 'Assigned counter', 50) || 'COUNTER-1';
+
+    if (role === 'manager') {
+      await assertTenantCapacity(ctx.masterDb, ctx.db, ctx.user!.tenantId, 'manager');
+    } else if (role === 'cashier') {
+      await assertTenantCapacity(ctx.masterDb, ctx.db, ctx.user!.tenantId, 'cashier', { branchCode: assignedLocation });
+    }
     let allowedLocations: string[] = [assignedLocation];
     if (Array.isArray(b.allowedLocations) && b.allowedLocations.length > 0) {
       allowedLocations = b.allowedLocations.map((l: any) => V.str(l, 'Branch', { required: true, max: 50 }));
@@ -118,6 +126,14 @@ export function registerUsers(r: Router) {
       }
       throw e;
     }
+    await syncUserToDirectory(ctx.masterDb, {
+      tenantId: ctx.user!.tenantId,
+      userId: id,
+      email,
+      employeeCode: id,
+      role,
+      active: true,
+    });
     return view(await ctx.db.one(`SELECT * FROM users WHERE id = ?`, [id]));
   });
 
@@ -167,7 +183,17 @@ export function registerUsers(r: Router) {
       );
       const action = t.active && !active ? 'user.deactivate' : !t.active && active ? 'user.activate' : role !== t.role ? 'user.role_change' : 'user.update';
       await audit(q, ctx, { action, entity: 'user', entityId: t.id, detail: { before: { name: t.name, role: t.role, active: t.active }, after: { name, role, active, assignedLocation, assignedCounter } } });
-      return view(await q.one(`SELECT * FROM users WHERE id = ?`, [t.id]));
+      const updated = await q.one(`SELECT * FROM users WHERE id = ?`, [t.id]);
+      await syncUserToDirectory(ctx.masterDb, {
+        tenantId,
+        userId: t.id,
+        email: t.email,
+        username: t.username ?? null,
+        employeeCode: t.id,
+        role,
+        active,
+      });
+      return view(updated);
     });
   });
 
@@ -213,6 +239,7 @@ export function registerUsers(r: Router) {
       await audit(q, ctx, { action: 'user.delete', entity: 'user', entityId: target.id, detail: { name: target.name, email: target.email, role: target.role } });
       await deleteUserSafely(q, tenantId, { id: target.id, name: target.name, branchId: target.branchId ?? target.branch_id ?? null });
     });
+    await removeUserFromDirectory(ctx.masterDb, tenantId, target.id);
 
     return { ok: true, deleted: target.id };
   });

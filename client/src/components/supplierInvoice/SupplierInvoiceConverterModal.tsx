@@ -27,7 +27,7 @@ interface Props {
   suppliers?: Party[];
   existingItems?: Item[];
   onClose: () => void;
-  onOpenBulkImport?: (rows?: string[][]) => void;
+  onOpenBulkImport?: (rows?: string[][], meta?: { supplierName?: string; invoiceNumber?: string }) => void;
 }
 
 type WizardStep = 'upload' | 'extracting' | 'review' | 'download';
@@ -128,8 +128,8 @@ export function SupplierInvoiceConverterModal({
   const handleFileSelect = (selectedFile: File) => {
     setErrorMsg('');
     const ext = selectedFile.name.toLowerCase();
-    if (!ext.endsWith('.pdf') && !ext.endsWith('.jpg') && !ext.endsWith('.jpeg') && !ext.endsWith('.png')) {
-      setErrorMsg('Please select a valid invoice file (.PDF, .JPG, .JPEG, or .PNG)');
+    if (!ext.endsWith('.pdf') && !ext.endsWith('.jpg') && !ext.endsWith('.jpeg') && !ext.endsWith('.png') && !ext.endsWith('.webp')) {
+      setErrorMsg('Please select a valid invoice file (.PDF, .JPG, .JPEG, .PNG, or .WEBP)');
       return;
     }
 
@@ -185,8 +185,12 @@ export function SupplierInvoiceConverterModal({
       setCapabilities(uploadRes.capabilities);
       setExtractingProgress(
         uploadRes.capabilities.aiConfigured
-          ? 'Preprocessing image, running OCR & Gemini Vision understanding...'
-          : 'Preprocessing image, running local OCR & table extraction...'
+          ? uploadRes.capabilities.cloudOcrProvider === 'google-vision'
+            ? 'Running Google Cloud Vision OCR & AI understanding...'
+            : 'Preprocessing image, running OCR & Gemini Vision understanding...'
+          : uploadRes.capabilities.cloudOcrProvider === 'google-vision'
+            ? 'Running Google Cloud Vision OCR & table extraction...'
+            : 'Preprocessing image, running local OCR & table extraction...'
       );
 
       const extractPayload = {
@@ -242,7 +246,10 @@ export function SupplierInvoiceConverterModal({
       // Automatically open Bulk Product Import (Step 2: Review & Fix) with extracted products
       if (onOpenBulkImport && res.items.length > 0) {
         onClose();
-        onOpenBulkImport(buildBulkImportRows(res.items));
+        onOpenBulkImport(buildBulkImportRows(res.items), {
+          supplierName: res.header.supplierName || undefined,
+          invoiceNumber: res.header.invoiceNumber || undefined,
+        });
         return;
       }
 
@@ -464,7 +471,10 @@ export function SupplierInvoiceConverterModal({
   const handleOpenInBulkImport = () => {
     if (!onOpenBulkImport) return;
     onClose();
-    onOpenBulkImport(buildBulkImportRows(products));
+    onOpenBulkImport(buildBulkImportRows(products), {
+      supplierName: metadata.supplierName || undefined,
+      invoiceNumber: metadata.invoiceNumber || undefined,
+    });
   };
 
   // Verified items count (matches 4-column format: Product Name, Size, Cost, Stock)
@@ -620,7 +630,13 @@ export function SupplierInvoiceConverterModal({
                   Import from Supplier Invoice
                 </h2>
                 <span style={{ fontSize: '0.68rem', fontWeight: 700, background: 'rgba(255, 255, 255, 0.16)', border: '1px solid rgba(255, 255, 255, 0.25)', color: '#ffffff', padding: '0.15rem 0.5rem', borderRadius: '6px', textTransform: 'uppercase' }}>
-                  {capabilities?.aiConfigured ? 'Hybrid AI + OCR' : 'Local OCR + Parser'}
+                  {capabilities?.aiConfigured
+                    ? capabilities.cloudOcrProvider === 'google-vision'
+                      ? 'Google Vision OCR + AI'
+                      : 'Hybrid AI + OCR'
+                    : capabilities?.cloudOcrProvider === 'google-vision'
+                      ? 'Google Cloud Vision OCR'
+                      : 'Local OCR + Parser'}
                 </span>
               </div>
               <p style={{ margin: '0.2rem 0 0', fontSize: '0.82rem', color: 'rgba(255, 255, 255, 0.85)' }}>
@@ -696,7 +712,7 @@ export function SupplierInvoiceConverterModal({
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept=".pdf,.jpg,.jpeg,.png"
+                    accept=".pdf,.jpg,.jpeg,.png,.webp"
                     style={{ display: 'none' }}
                     onChange={(e) => {
                       if (e.target.files && e.target.files[0]) {

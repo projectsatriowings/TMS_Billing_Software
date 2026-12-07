@@ -20,6 +20,8 @@ export interface ExtractedProductItem {
   id: string;
   name: string;
   size?: string;
+  barcode?: string;
+  mrp?: string;
   uom: string;
   sellingPrice: string;
   costPrice: string;
@@ -41,11 +43,15 @@ export interface ExtractedProductItem {
 export interface InvoiceMetadata {
   supplierName: string;
   supplierGstin: string;
+  supplierAddress?: string;
   invoiceNumber: string;
   invoiceDate: string;
   totalAmount: number | null;
   rawText: string;
   subtotalAmount?: number | null;
+  discountAmount?: number | null;
+  roundOffAmount?: number | null;
+  totalTaxAmount?: number | null;
   cgstAmount?: number | null;
   sgstAmount?: number | null;
   igstAmount?: number | null;
@@ -60,7 +66,10 @@ export interface ColumnMapping {
   quantityCol?: string;
   uomCol?: string;
   rateCol?: string;
+  mrpCol?: string;
   hsnCol?: string;
+  barcodeCol?: string;
+  sizeCol?: string;
   gstRateCol?: string;
   taxableCol?: string;
   discountCol?: string;
@@ -89,22 +98,53 @@ export const HEADING_SYNONYMS: Record<string, string[]> = {
     'description',
     'product name',
     'item name',
+    'material name',
+    'goods description',
     'product',
     'items',
     'item',
-    'goods description',
-    'commodity',
+    'tem',
+    'goods',
+    'garment',
+    'article',
+    'style',
     'material description',
+    'material',
     'service description',
     'details of goods',
+    'commodity',
+    'title',
+    'name',
     'nore of product',
     'descrip',
     'particul',
+  ],
+  size: [
+    'product size',
+    'size / colour',
+    'size/colour',
+    'size / color',
+    'size/color',
+    'dimension',
+    'size',
+    'colour',
+    'color',
+    'shade',
+    'variant',
+  ],
+  barcode: [
+    'ean code',
+    'item code',
+    'barcode',
+    'ean',
+    'upc',
+    'sku',
   ],
   quantity: [
     'billed qty',
     'total qty',
     'quantity',
+    'qty.',
     'qty',
     'units',
     'pcs',
@@ -118,6 +158,7 @@ export const HEADING_SYNONYMS: Record<string, string[]> = {
     'qt',
   ],
   uom: [
+    'measurement',
     'uom',
     'unit',
     'pkg',
@@ -126,22 +167,36 @@ export const HEADING_SYNONYMS: Record<string, string[]> = {
     'packaging',
     'per',
     'u/m',
+    'pcs',
+    'nos',
+    'mtr',
+    'kg',
   ],
   rate: [
+    'purchase rate',
+    'rate per unit',
     'unit rate',
     'unit price',
     'basic rate',
-    'rate',
-    'price',
-    'price/unit',
+    'basic price',
+    'per unit',
     'rate (rs)',
     'rate (in rs)',
-    'mrp',
-    'purchase rate',
-    'basic price',
-    'rate per unit',
+    'price/unit',
+    'rate',
+    'ratet',
+    'cost price',
+    'unit cost',
+    'cost',
+    'price',
     'roe',
     'rote',
+  ],
+  mrp: [
+    'maximum retail price',
+    'retail price',
+    'list price',
+    'mrp',
   ],
   hsn: [
     'hsn / sac',
@@ -151,17 +206,20 @@ export const HEADING_SYNONYMS: Record<string, string[]> = {
     'sac code',
     'sac',
     'commodity code',
+    'tariff code',
     'tariff',
     'hw sac',
     'hsn/sac code',
   ],
   gstRate: [
+    'cgst + sgst',
+    'igst rate',
     'gst %',
     'tax rate',
     'tax %',
     'gst rate',
     'gst',
-    'tax',
+    'gery',
     'rate %',
     'cgst %',
     'sgst %',
@@ -174,7 +232,6 @@ export const HEADING_SYNONYMS: Record<string, string[]> = {
     'taxable amount',
     'taxable val',
     'basic amount',
-    'amount',
     'taxable',
     'net value',
     'assessable value',
@@ -184,28 +241,44 @@ export const HEADING_SYNONYMS: Record<string, string[]> = {
     'disc %',
     'disc amt',
     'disc',
+    'less',
     'trade discount',
     'cd %',
     'scheme disc',
+    'rebate',
   ],
   taxAmount: [
     'tax amount',
     'tax amt',
     'gst amount',
     'cgst amount',
+    'cgst amt',
+    'central tax',
     'sgst amount',
+    'sgst amt',
+    'state tax',
     'igst amount',
+    'igst amt',
+    'integrated tax',
+    'cgst',
+    'caste',
+    'sgst',
+    'seste',
+    'igst',
     'total tax',
   ],
   total: [
     'amount after tax',
     'total amount',
     'net amount',
+    'line total',
     'item total',
     'final amount',
     'bill amount',
     'amount (rs)',
     'total (rs)',
+    'amount',
+    'amountt',
     'value',
     'total',
   ],
@@ -465,7 +538,7 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
     }
   }
 
-  const labelGstinMatch = fullText.match(/GSTIN\s*[:.-]?\s*([A-Za-z0-9]{15})/i);
+  const labelGstinMatch = fullText.match(/(?:GSTIN|GST\s*(?:Registration\s*No\.?|Reg\.?\s*No\.?|No\.?|Number))\s*[:.-]?\s*([A-Za-z0-9]{15})/i);
   if (labelGstinMatch) {
     let g = labelGstinMatch[1].toUpperCase();
     if (g.startsWith('Z')) g = '2' + g.slice(1);
@@ -514,15 +587,18 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
     if (
       /page\s*(?:no\.?)?\s*\d+/i.test(line) ||
       /(?:tax\s*invoice|invoice|cash\s*memo|bill\s*of\s*supply|retail\s*invoice|commercial\s*invoice)/i.test(line) ||
-      /(?:original\s*copy|duplicate\s*copy|triplicate\s*copy|original\s*for\s*recipient)/i.test(line) ||
+      /(?:original\s*copy|duplicate\s*copy|triplicate\s*copy|original\s*for\s*recipient|duplicate\s*for\s*transporter|triplicate\s*for\s*supplier)/i.test(line) ||
       /(?:billing\s*details|buyer\s*details|customer\s*details|consignee\s*details)/i.test(line) ||
       /^(?:for\s+order\s+call|daily\s+offers)/i.test(line)
     ) {
       continue;
     }
     if (isAddressOrLocation(line)) continue;
-    if (line.includes('+91') || line.includes('PHONE') || line.includes('MOBILE') || line.includes('GSTIN') || line.includes('PAN -') || line.includes('PAN:')) continue;
-    const clean = line.replace(/^[^A-Za-z0-9]+/, '').trim();
+    // Strip right-hand column metadata ("GSTIN ...", "Phone ...") when layout uses tabs/gaps on header line
+    const leftSide = line.split(/\t|\s+(?=\b(?:GSTIN|GST\s*No|Phone|Mobile|Date|Invoice)\b)/i)[0].trim();
+    if (leftSide.includes('+91') || /\b(?:PHONE|MOBILE|GSTIN|GST\s*NO|PAN)\b/i.test(leftSide)) continue;
+    const strippedPrefix = leftSide.replace(/^(?:supplier\s*name|vendor(?:\s*name)?|seller(?:\s*name)?|company\s*name|shop\s*name|store\s*name|from|m\/s\.?)\s*[:.-]?\s*/i, '');
+    const clean = strippedPrefix.replace(/^[^A-Za-z0-9]+/, '').trim();
     if (clean.length >= 3 && /^[A-Za-z0-9&.,\-/ ]+$/.test(clean) && !/recipient|terms|conditions|payment|goods|bank|customer|buyer/i.test(clean)) {
       supplierName = clean;
       break;
@@ -609,7 +685,7 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
   }
 
   if (!invoiceNumber) {
-    const invNoRegex = /(?:invoice\s*(?:number\b|no\b\.?|num\b\.?|#)|inv\s*(?:number\b|no\b\.?|num\b\.?|#)|bill\s*(?:number\b|no\b\.?|num\b\.?|#)|tax\s*invoice\s*(?:number\b|no\b\.?|num\b\.?|#))[ \t.:#=-]+([a-zA-Z0-9/_-]+)/gi;
+    const invNoRegex = /(?:invoice\s*(?:number\b|no\b\.?|num\b\.?|#)|inv\s*(?:number\b|no\b\.?|num\b\.?|#)|bill\s*(?:number\b|no\b\.?|num\b\.?|#)|voucher\s*(?:number\b|no\b\.?|num\b\.?|#)|tax\s*invoice\s*(?:number\b|no\b\.?|num\b\.?|#))[ \t.:#=-]+([a-zA-Z0-9/_-]+)/gi;
     let inMatch: RegExpExecArray | null;
     while ((inMatch = invNoRegex.exec(fullText)) !== null) {
       const val = inMatch[1].trim().replace(/[.,;]$/, '');
@@ -632,7 +708,7 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
   // 4. Invoice Date
   if (!invoiceDate) {
     const dateMatch = fullText.match(
-      /(?:invoice\s*date|inv\s*date|bill\s*date|date\s*of\s*issue|dated?|date)[\s.:#-]*\n?\s*([0-9]{1,2}\s*[-/.]?\s*[a-zA-Z0-9]{2,9}\s*[-/.]?\s*[0-9]{2,4}|[0-9]{1,2}\s+[a-zA-Z]{3,9}\s+[0-9]{2,4})/i
+      /(?:invoice\s*date|inv\s*date|bill\s*date|document\s*date|doc\s*date|date\s*of\s*issue|dated?|date)[\s.:#-]*\n?\s*([0-9]{1,2}\s*[-/.]?\s*[a-zA-Z0-9]{2,9}\s*[-/.]?\s*[0-9]{2,4}|[0-9]{1,2}\s+[a-zA-Z]{3,9}\s+[0-9]{2,4})/i
     );
     if (dateMatch && dateMatch[1].trim()) {
       let dStr = dateMatch[1].trim().replace(/\s+/g, '-').replace(/[.]/g, '-');
@@ -649,7 +725,7 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
   // 5. Grand Total (Invoice Total)
   let totalAmount: number | null = null;
   const totalMatch = fullText.match(
-    /(?:total\s*amount\s*after\s*tax|grand\s*total|invoice\s*total|invoice\s*value|net\s*payable|total\s*payable|amount\s*payable|tox)[\s.:¥₹$€RsINR#\-_]*([0-9,]+(?:\.[0-9]{1,2})?)/i
+    /(?:total\s*amount\s*after\s*tax|grand\s*total|invoice\s*total|bill\s*total|invoice\s*value|net\s*payable|total\s*payable|amount\s*payable|amount\s*due|tox)[\s.:¥₹$€%RsINR#\-_]*([0-9,]+(?:\.[0-9]{1,2})?)/i
   );
   if (totalMatch && totalMatch[1]) {
     const parsed = parseFloat(totalMatch[1].replace(/,/g, ''));
@@ -683,16 +759,30 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
     }
   }
 
-  // 6. Subtotal & Taxes
+  // 6. Subtotal, Discount, Round Off & Taxes
   let subtotalAmount: number | null = null;
-  const subMatch = fullText.match(/(?:total\s*sale\s*=|taxable\s*amount|taxable\s*value|subtotal|sub\s*total|taxable\s*amourt)[\s.:=¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+  const subMatch = fullText.match(/(?:total\s*sale\s*=|taxable\s*amount|taxable\s*value|taxable\s*total|gross\s*amount|subtotal|sub\s*total|taxable\s*amourt)[\s.:=¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
   if (subMatch && subMatch[1]) {
     const parsed = parseFloat(subMatch[1].replace(/,/g, ''));
     if (!isNaN(parsed) && parsed > 0) subtotalAmount = parsed;
   }
 
-  // Tax breakdown match: e.g. "Tax = 637.65" or "Total Tax = 215.00"
-  const taxSumMatch = fullText.match(/(?:total\s*tax|tax\s*=)\s*[:.\s=¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+  let discountAmount: number | null = null;
+  const discSummaryMatch = fullText.match(/(?:total\s*discount|discount\s*amount)\s*[:.=¥₹$€RsINR\-\s]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+  if (discSummaryMatch && discSummaryMatch[1]) {
+    const parsed = parseFloat(discSummaryMatch[1].replace(/,/g, ''));
+    if (!isNaN(parsed) && parsed >= 0) discountAmount = parsed;
+  }
+
+  let roundOffAmount: number | null = null;
+  const roundMatch = fullText.match(/(?:round\s*off|rounding)\s*[:.=¥₹$€RsINR\s]*([+-]?[0-9,]+(?:\.[0-9]{1,2})?)/i);
+  if (roundMatch && roundMatch[1]) {
+    const parsed = parseFloat(roundMatch[1].replace(/,/g, ''));
+    if (!isNaN(parsed)) roundOffAmount = parsed;
+  }
+
+  // Tax breakdown match: e.g. "Tax = 637.65", "Total Tax = 215.00", "GST Total", "Tax Total"
+  const taxSumMatch = fullText.match(/(?:total\s*tax|tax\s*total|gst\s*total|tax\s*=)\s*[:.\s=¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
   let taxSumAmount: number | null = null;
   if (taxSumMatch && taxSumMatch[1]) {
     const parsed = parseFloat(taxSumMatch[1].replace(/,/g, ''));
@@ -704,21 +794,21 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
   }
 
   let cgstAmount: number | null = null;
-  const cgstMatch = fullText.match(/CGST\s*(?:\([0-9.]*%\))?[\s.:¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+  const cgstMatch = fullText.match(/(?:CGST|Central\s*Tax)\s*(?:\([0-9.]*%\))?[\s.:¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
   if (cgstMatch && cgstMatch[1]) {
     const parsed = parseFloat(cgstMatch[1].replace(/,/g, ''));
     if (!isNaN(parsed) && parsed >= 0) cgstAmount = parsed;
   }
 
   let sgstAmount: number | null = null;
-  const sgstMatch = fullText.match(/SGST\s*(?:\([0-9.]*%\))?[\s.:¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+  const sgstMatch = fullText.match(/(?:SGST|State\s*Tax)\s*(?:\([0-9.]*%\))?[\s.:¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)/i);
   if (sgstMatch && sgstMatch[1]) {
     const parsed = parseFloat(sgstMatch[1].replace(/,/g, ''));
     if (!isNaN(parsed) && parsed >= 0) sgstAmount = parsed;
   }
 
   let igstAmount: number | null = null;
-  const igstMatch = fullText.match(/(?:Add\s*:\s*)?IGST\s*(?:\([0-9.]*%\))?[\s.:¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)|(?:add\s*tosT)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+  const igstMatch = fullText.match(/(?:Add\s*:\s*)?(?:IGST|Integrated\s*Tax)\s*(?:\([0-9.]*%\))?[\s.:¥₹$€RsINR]*([0-9,]+(?:\.[0-9]{1,2})?)|(?:add\s*tosT)\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
   if (igstMatch) {
     const val = igstMatch[1] || igstMatch[2];
     if (val) {
@@ -735,6 +825,14 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
     if (!totalAmount || (totalAmount < 50 && computedTotal > 100)) {
       totalAmount = computedTotal;
     }
+  }
+
+  // Supplier Address (above Bill To)
+  let supplierAddress = '';
+  const topSection = billToIdx > 0 ? rawText.slice(0, billToIdx) : rawText.slice(0, 500);
+  const supAddrMatch = topSection.match(/(?:registered\s*address|billing\s*address|address)\s*[:.-]\s*([^\t\n]+)/i);
+  if (supAddrMatch && supAddrMatch[1]) {
+    supplierAddress = supAddrMatch[1].trim();
   }
 
   // 7. Buyer details
@@ -754,11 +852,15 @@ export function parseInvoiceMetadata(rawText: string, sparseText = ''): InvoiceM
   return {
     supplierName,
     supplierGstin,
+    supplierAddress,
     invoiceNumber,
     invoiceDate,
     totalAmount,
     rawText,
     subtotalAmount,
+    discountAmount,
+    roundOffAmount,
+    totalTaxAmount: taxSumAmount ?? (totalTax > 0 ? Math.round(totalTax * 100) / 100 : null),
     cgstAmount,
     sgstAmount,
     igstAmount,
@@ -846,6 +948,21 @@ export function detectTableColumns(
     'total',
     'uom',
     'unit',
+    'measurement',
+    'goods',
+    'material',
+    'article',
+    'barcode',
+    'ean',
+    'upc',
+    'sku',
+    'mrp',
+    'discount',
+    'less',
+    'rebate',
+    'cgst',
+    'sgst',
+    'igst',
   ];
 
   for (let i = 0; i < lines.length; i++) {
@@ -864,7 +981,18 @@ export function detectTableColumns(
       hitCount += 3;
     }
 
-    if (hitCount >= 2) {
+    // Any multi-column tab/pipe text row right above numeric data rows works even with custom column names
+    const tabCols = lines[i].includes('\t') ? lines[i].split('\t').map((s) => s.trim()).filter(Boolean) : [];
+    const pipeCols = (lines[i].match(/\|/g) || []).length >= 2 ? lines[i].split('|').map((s) => s.trim()).filter(Boolean) : [];
+    const sepCols = tabCols.length >= 4 ? tabCols : pipeCols;
+    const isCustomHeaderRow =
+      sepCols.length >= 4 &&
+      sepCols.filter((c) => /[a-zA-Z]{2,}/.test(c) && !/\d+\.\d{2}/.test(c)).length >= 3 &&
+      !/^(?:tax\s+invoice|invoice|shop\s+name|address|customer|gstin)/i.test(l) &&
+      i + 1 < lines.length &&
+      /\d/.test(lines[i + 1]);
+
+    if (hitCount >= 2 || isCustomHeaderRow) {
       headerLineIndex = i;
       break;
     }
@@ -892,7 +1020,10 @@ export function detectTableColumns(
   columnMap.quantityCol = columnMap.quantityCol || findBestCol('quantity');
   columnMap.uomCol = columnMap.uomCol || findBestCol('uom');
   columnMap.rateCol = columnMap.rateCol || findBestCol('rate');
+  columnMap.mrpCol = columnMap.mrpCol || findBestCol('mrp');
   columnMap.hsnCol = columnMap.hsnCol || findBestCol('hsn');
+  columnMap.barcodeCol = columnMap.barcodeCol || findBestCol('barcode');
+  columnMap.sizeCol = columnMap.sizeCol || findBestCol('size');
   columnMap.gstRateCol = columnMap.gstRateCol || findBestCol('gstRate');
   columnMap.taxableCol = columnMap.taxableCol || findBestCol('taxable');
   columnMap.discountCol = columnMap.discountCol || findBestCol('discount');
@@ -931,8 +1062,10 @@ export function parseSmartProductLine(line: string): SmartParsedRow | null {
     return null;
   }
 
+  // Split OCR border-slash merged numeric tokens ("1/1500.00" -> "1 1500.00") before cleaning separators
+  const deSlashed = cleanLine.replace(/\b(\d{1,4})\/(\d[\d,]*\.\d{1,2})\b/g, '$1 $2');
   // Remove pipes, brackets, and normalize spaces
-  const cleanTokens = cleanLine.replace(/[|[\]()]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const cleanTokens = deSlashed.replace(/[|[\]()]/g, ' ').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
   if (cleanTokens.length < 3) return null;
 
   let tokens = [...cleanTokens];
@@ -1106,21 +1239,14 @@ export function parseSmartProductLine(line: string): SmartParsedRow | null {
     finalAmount = candFinal;
   }
 
-  // Calculate Cost Price: represents final purchase amount per unit, including GST
+  // Cost Price in software = Rate printed in the supplier bill whenever available
   let costPrice = '';
-  const preTaxAmount = rate * qVal;
-  if (finalAmount > 0 && qVal > 0) {
-    if (preTaxAmount > 0 && gstVal > 0 && Math.abs(finalAmount - preTaxAmount) < 1.0) {
-      // The total column is pre-tax taxable amount; add GST to obtain the inclusive unit cost price
-      costPrice = (rate * (1 + gstVal / 100)).toFixed(2);
-      taxable = finalAmount;
-      finalAmount = finalAmount * (1 + gstVal / 100);
-      taxAmount = finalAmount - taxable;
-    } else {
-      costPrice = (finalAmount / qVal).toFixed(2);
-    }
-  } else if (rate > 0) {
-    costPrice = (rate * (1 + gstVal / 100)).toFixed(2);
+  if (rate > 0) {
+    costPrice = rate.toFixed(2);
+  } else if (taxable > 0 && qVal > 0) {
+    costPrice = (taxable / qVal).toFixed(2);
+  } else if (finalAmount > 0 && qVal > 0) {
+    costPrice = (finalAmount / qVal).toFixed(2);
   }
 
   return {
@@ -1426,6 +1552,7 @@ export function parseArithmeticProductRow(
   if (!raw || /^\*/.test(raw) || isSummaryOrFooterRow(raw) || /%/.test(raw)) return null;
 
   const tokens = stripCurrencyMarks(raw)
+    .replace(/\b(\d{1,4})\/(\d[\d,]*\.\d{1,2})\b/g, '$1 $2')
     .replace(/[|[\]]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
@@ -1616,6 +1743,312 @@ export function parseQtyRateAmountRow(line: string, hints: TableLayoutHints = {}
   };
 }
 
+interface DynamicTableIndices {
+  snoColIdx: number;
+  nameColIdx: number;
+  sizeColIdx: number;
+  barcodeColIdx: number;
+  hsnColIdx: number;
+  boxColIdx: number;
+  qtyColIdx: number;
+  uomColIdx: number;
+  rateColIdx: number;
+  mrpColIdx: number;
+  discountColIdx: number;
+  taxableColIdx: number;
+  gstColIdx: number;
+  taxPerUnitColIdx: number;
+  cgstColIdx: number;
+  sgstColIdx: number;
+  igstColIdx: number;
+  totalColIdx: number;
+}
+
+function cleanCellNumber(raw: string | undefined): number | null {
+  if (!raw) return null;
+  const cleaned = raw
+    .replace(/[₹$€£]/g, '')
+    .replace(/\b(?:rs|inr)\.?\s*/gi, '')
+    .replace(/,/g, '')
+    .replace(/[^\d.-]/g, '')
+    .trim();
+  if (!cleaned || cleaned === '-' || cleaned === '.') return null;
+  const n = parseFloat(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeCellForGrid(raw: string | undefined): string {
+  return (raw || '')
+    .replace(/^[\s|¦│║\[\]]+|[\s|¦│║\[\]]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function recoverMissingDecimalByTarget(raw: string | undefined, val: number | null, expected: number): number | null {
+  if (val === null || val <= 0 || expected <= 0) return val;
+  if (raw && raw.includes('.')) return val;
+  if (val > 100 && Math.abs(val / 100 - expected) <= Math.max(2, expected * 0.03)) {
+    return val / 100;
+  }
+  return val;
+}
+
+function classifyDynamicTableColumns(
+  headerRow: string[],
+  sampleRows: string[][],
+  columnMap: ColumnMapping
+): DynamicTableIndices {
+  const findMapped = (colName?: string): number => {
+    if (!colName) return -1;
+    const target = colName.trim().toLowerCase();
+    return headerRow.findIndex((h) => h.trim().toLowerCase() === target);
+  };
+
+  let snoColIdx = headerRow.findIndex((h) => /^(?:sr\.?|sl\.?|s\.?no\.?|sl\.?no\.?|#)$/i.test(h.trim()));
+  let nameColIdx = findMapped(columnMap.productNameCol);
+  let sizeColIdx = findMapped(columnMap.sizeCol);
+  let barcodeColIdx = findMapped(columnMap.barcodeCol);
+  let hsnColIdx = findMapped(columnMap.hsnCol);
+  let boxColIdx = -1;
+  let qtyColIdx = findMapped(columnMap.quantityCol);
+  let uomColIdx = findMapped(columnMap.uomCol);
+  let rateColIdx = findMapped(columnMap.rateCol);
+  let mrpColIdx = findMapped(columnMap.mrpCol);
+  let discountColIdx = findMapped(columnMap.discountCol);
+  let taxableColIdx = findMapped(columnMap.taxableCol);
+  let gstColIdx = findMapped(columnMap.gstRateCol);
+  let taxPerUnitColIdx = -1;
+  let cgstColIdx = -1;
+  let sgstColIdx = -1;
+  let igstColIdx = -1;
+  let totalColIdx = findMapped(columnMap.totalCol);
+
+  // Header fuzzy regex pass (only sets indices still -1)
+  if (nameColIdx < 0) {
+    nameColIdx = headerRow.findIndex((h) => /description|product|particulars|item|\btem\b|goods|garment|article|style|material|commodity|title|\bname\b/i.test(h) && !/customer|shop|buyer|code/i.test(h));
+  }
+  if (barcodeColIdx < 0) {
+    barcodeColIdx = headerRow.findIndex((h) => /\b(?:barcode|ean(?:\s*code)?|upc|item\s*code|sku)\b/i.test(h));
+  }
+  if (sizeColIdx < 0) {
+    sizeColIdx = headerRow.findIndex((h) => /\b(?:(?:product\s*)?size|dimension|colou?r|shade|variant|spec)\b/i.test(h));
+  }
+  if (hsnColIdx < 0) hsnColIdx = headerRow.findIndex((h) => /\b(?:hsn|sac|tariff|commodity\s*code)\b/i.test(h));
+  if (boxColIdx < 0) boxColIdx = headerRow.findIndex((h) => /\b(?:box|boxes|bx|ctn|carton|bundle)\b/i.test(h));
+  if (qtyColIdx < 0) {
+    const strictQtyIdx = headerRow.findIndex((h) => /\b(?:total\s*qty|billed\s*qty|qty\.?|quantity|qnty|units|count)\b/i.test(h));
+    qtyColIdx = strictQtyIdx >= 0 ? strictQtyIdx : headerRow.findIndex((h) => /\b(?:pcs|pieces|nos)\b/i.test(h));
+  }
+  if (uomColIdx < 0) {
+    uomColIdx = headerRow.findIndex((h, idx) => idx !== qtyColIdx && /\b(?:uom|unit|measurement|pkg|pack|pcs|nos|mtr|kg)\b/i.test(h));
+  }
+  if (mrpColIdx < 0) {
+    mrpColIdx = headerRow.findIndex((h) => /\b(?:mrp|maximum\s*retail\s*price|retail\s*price|list\s*price)\b/i.test(h));
+  }
+  if (rateColIdx < 0) {
+    // Prefer explicit Rate / Unit Price / Basic Rate / Cost columns over MRP when both appear
+    rateColIdx = headerRow.findIndex((h, idx) => idx !== mrpColIdx && /\b(?:rate(?:\s*per\s*unit)?|ratet|unit\s*price|unit\s*rate|basic\s*rate|purchase\s*rate|per\s*unit|unit\s*cost|cost(?:\s*price)?)\b/i.test(h));
+    if (rateColIdx < 0) {
+      rateColIdx = headerRow.findIndex((h, idx) => idx !== mrpColIdx && /\bprice\b/i.test(h));
+    }
+    if (rateColIdx < 0) rateColIdx = mrpColIdx;
+  }
+  if (discountColIdx < 0) discountColIdx = headerRow.findIndex((h) => /\b(?:disc(?:ount)?|less|rebate)\b/i.test(h));
+  if (taxableColIdx < 0) taxableColIdx = headerRow.findIndex((h) => /taxable|assessable|basic\s*(?:val|amt)/i.test(h));
+  if (gstColIdx < 0) {
+    gstColIdx = headerRow.findIndex(
+      (h) => /\b(?:gst|gery|cgst\s*\+\s*sgst|igst\s*rate|tax\s*%|tax\s*rate|tax\s*pct)\b/i.test(h) && !/taxable|amount/i.test(h)
+    );
+  }
+  if (taxPerUnitColIdx < 0) {
+    taxPerUnitColIdx = headerRow.findIndex((h) => /\btax\s*(?:per|\/)\s*unit\b|\btax\s*amt\b|\btax\s*amount\b/i.test(h));
+  }
+  if (cgstColIdx < 0) cgstColIdx = headerRow.findIndex((h) => /\b(?:cgst|central\s*tax|caste)\b/i.test(h) && !/\+/.test(h));
+  if (sgstColIdx < 0) sgstColIdx = headerRow.findIndex((h) => /\b(?:sgst|state\s*tax|seste)\b/i.test(h) && !/\+/.test(h));
+  if (igstColIdx < 0) igstColIdx = headerRow.findIndex((h) => /\b(?:igst|integrated\s*tax)\b/i.test(h) && !/rate/i.test(h));
+  if (totalColIdx < 0) {
+    totalColIdx = headerRow.findIndex(
+      (h, idx) => idx !== taxableColIdx && /(?:amount\s*after\s*tax|total\s*amount|net\s*amount|line\s*total|item\s*total|final\s*amount|amountt?|total)/i.test(h)
+    );
+  }
+
+  // Content-based column inference when column headers are custom/arbitrary or OCR-garbled
+  const colCount = headerRow.length;
+  const nonEmptyRows = sampleRows.filter((r) => r.some((c) => normalizeCellForGrid(c).length > 0)).slice(0, 20);
+  const usedCols = new Set<number>(
+    [snoColIdx, nameColIdx, sizeColIdx, hsnColIdx, boxColIdx, qtyColIdx, uomColIdx, rateColIdx, discountColIdx, taxableColIdx, gstColIdx, cgstColIdx, sgstColIdx, igstColIdx, totalColIdx].filter((i) => i >= 0)
+  );
+
+  // Infer serial column (col 0 ascending integers 1,2,3...)
+  if (snoColIdx < 0 && colCount >= 3 && !usedCols.has(0) && nonEmptyRows.length >= 1) {
+    const vals = nonEmptyRows.map((r) => normalizeCellForGrid(r[0])).filter(Boolean);
+    if (vals.length > 0 && vals.every((v, idx) => /^\d{1,2}[.)]?$/.test(v) && parseInt(v, 10) <= idx + 5)) {
+      snoColIdx = 0;
+      usedCols.add(0);
+    }
+  }
+
+  // Infer HSN column (4-8 digit integers)
+  if (hsnColIdx < 0 && nonEmptyRows.length >= 1) {
+    for (let c = 0; c < colCount; c++) {
+      if (usedCols.has(c)) continue;
+      const vals = nonEmptyRows.map((r) => normalizeCellForGrid(r[c])).filter((v) => v && !HSN_PLACEHOLDER_RX.test(v));
+      if (vals.length > 0 && vals.filter((v) => /^\d{4,8}$/.test(v)).length >= Math.ceil(vals.length * 0.6)) {
+        hsnColIdx = c;
+        usedCols.add(c);
+        break;
+      }
+    }
+  }
+
+  // Infer GST % column (values with % or slab integers 0/5/12/18/28)
+  if (gstColIdx < 0 && nonEmptyRows.length >= 1) {
+    for (let c = 0; c < colCount; c++) {
+      if (usedCols.has(c)) continue;
+      const vals = nonEmptyRows.map((r) => normalizeCellForGrid(r[c])).filter(Boolean);
+      if (
+        vals.length > 0 &&
+        vals.filter((v) => /^\d{1,2}(?:\.\d+)?%$/.test(v) || ['0', '5', '12', '18', '28'].includes(v)).length >= Math.ceil(vals.length * 0.7) &&
+        vals.some((v) => v.includes('%'))
+      ) {
+        gstColIdx = c;
+        usedCols.add(c);
+        break;
+      }
+    }
+  }
+
+  // Infer UOM column
+  if (uomColIdx < 0 && nonEmptyRows.length >= 1) {
+    for (let c = 0; c < colCount; c++) {
+      if (usedCols.has(c)) continue;
+      const vals = nonEmptyRows.map((r) => normalizeCellForGrid(r[c])).filter(Boolean);
+      if (vals.length > 0 && vals.filter((v) => UOM_TOKEN_RX.test(v)).length >= Math.ceil(vals.length * 0.6)) {
+        uomColIdx = c;
+        usedCols.add(c);
+        break;
+      }
+    }
+  }
+
+  // Infer Product Name & Size/Colour columns among remaining text columns
+  const textScores: Array<{ col: number; score: number; avgLen: number }> = [];
+  for (let c = 0; c < colCount; c++) {
+    if (usedCols.has(c)) continue;
+    const vals = nonEmptyRows.map((r) => normalizeCellForGrid(r[c])).filter((v) => v && !/^[-—]+$/.test(v));
+    if (vals.length === 0) continue;
+    const alphaCount = vals.filter((v) => /[a-zA-Z]{2,}/.test(v)).length;
+    const avgAlphaLen = vals.reduce((s, v) => s + v.replace(/[^a-zA-Z ]/g, '').length, 0) / vals.length;
+    if (alphaCount > 0 && avgAlphaLen >= 3) {
+      textScores.push({ col: c, score: alphaCount * 10 + avgAlphaLen, avgLen: avgAlphaLen });
+    }
+  }
+  textScores.sort((a, b) => b.score - a.score);
+  if (nameColIdx < 0 && textScores.length > 0) {
+    nameColIdx = textScores[0].col;
+    usedCols.add(nameColIdx);
+  }
+  if (sizeColIdx < 0 && textScores.length > 1) {
+    const cand = textScores.find((t) => t.col !== nameColIdx && t.col > nameColIdx);
+    if (cand) {
+      sizeColIdx = cand.col;
+      usedCols.add(sizeColIdx);
+    }
+  }
+
+  // Infer numeric columns (qty, rate, total, taxable) by arithmetic invariants when column names are unknown
+  const numericCols: number[] = [];
+  for (let c = 0; c < colCount; c++) {
+    if (usedCols.has(c)) continue;
+    const vals = nonEmptyRows.map((r) => normalizeCellForGrid(r[c])).filter(Boolean);
+    if (vals.length === 0) continue;
+    const numMatches = vals.filter((v) => cleanCellNumber(v) !== null).length;
+    if (numMatches >= Math.ceil(vals.length * 0.5)) numericCols.push(c);
+  }
+
+  if (totalColIdx < 0 && numericCols.length > 0) {
+    totalColIdx = numericCols[numericCols.length - 1];
+    usedCols.add(totalColIdx);
+  }
+
+  // Try matching Q * R ≈ Total (or Q * R ≈ Taxable) across rows
+  if ((qtyColIdx < 0 || rateColIdx < 0) && nonEmptyRows.length >= 1) {
+    const remainingNums = numericCols.filter((c) => !usedCols.has(c));
+    const checkCols = [...remainingNums];
+    if (qtyColIdx >= 0 && !checkCols.includes(qtyColIdx)) checkCols.unshift(qtyColIdx);
+    if (rateColIdx >= 0 && !checkCols.includes(rateColIdx)) checkCols.push(rateColIdx);
+
+    const targetCol = taxableColIdx >= 0 ? taxableColIdx : totalColIdx;
+    let bestScore = -1;
+    let bestPair: [number, number] | null = null;
+
+    for (let i = 0; i < checkCols.length; i++) {
+      for (let j = i + 1; j < checkCols.length; j++) {
+        const cA = checkCols[i];
+        const cB = checkCols[j];
+        let hits = 0;
+        for (const r of nonEmptyRows) {
+          const vA = cleanCellNumber(r[cA]);
+          const vB = cleanCellNumber(r[cB]);
+          const vT = targetCol >= 0 ? cleanCellNumber(r[targetCol]) : null;
+          if (vA && vB && vT && Math.abs(vA * vB - vT) <= Math.max(2, vT * 0.25)) hits++;
+        }
+        if (hits > bestScore) {
+          bestScore = hits;
+          bestPair = [cA, cB];
+        }
+      }
+    }
+
+    if (bestPair && bestScore > 0) {
+      const [c1, c2] = bestPair;
+      const avg1 = nonEmptyRows.reduce((s, r) => s + (cleanCellNumber(r[c1]) || 0), 0) / nonEmptyRows.length;
+      const avg2 = nonEmptyRows.reduce((s, r) => s + (cleanCellNumber(r[c2]) || 0), 0) / nonEmptyRows.length;
+      if (qtyColIdx < 0 && rateColIdx < 0) {
+        qtyColIdx = avg1 <= avg2 ? c1 : c2;
+        rateColIdx = avg1 <= avg2 ? c2 : c1;
+      } else if (qtyColIdx < 0) {
+        qtyColIdx = c1 === rateColIdx ? c2 : c1;
+      } else if (rateColIdx < 0) {
+        rateColIdx = c1 === qtyColIdx ? c2 : c1;
+      }
+    } else {
+      // Fallback: smallest average positive numeric column left of rate/total is qty; larger is rate
+      const unassignedNums = remainingNums.filter((c) => c !== totalColIdx && c !== taxableColIdx);
+      if (qtyColIdx < 0 && unassignedNums.length >= 2) {
+        const ranked = unassignedNums
+          .map((c) => ({ c, avg: nonEmptyRows.reduce((s, r) => s + (cleanCellNumber(r[c]) || 0), 0) / nonEmptyRows.length }))
+          .sort((a, b) => a.avg - b.avg);
+        qtyColIdx = ranked[0].c;
+        if (rateColIdx < 0) rateColIdx = ranked[ranked.length - 1].c;
+      } else if (rateColIdx < 0 && unassignedNums.length === 1) {
+        rateColIdx = unassignedNums[0];
+      }
+    }
+  }
+
+  return {
+    snoColIdx,
+    nameColIdx,
+    sizeColIdx,
+    barcodeColIdx,
+    hsnColIdx,
+    boxColIdx,
+    qtyColIdx,
+    uomColIdx,
+    rateColIdx,
+    mrpColIdx,
+    discountColIdx,
+    taxableColIdx,
+    gstColIdx,
+    taxPerUnitColIdx,
+    cgstColIdx,
+    sgstColIdx,
+    igstColIdx,
+    totalColIdx,
+  };
+}
+
 // ── Line Items Parser ─────────────────────────────────────────────────────────
 export function parseLineItems(
   dataLines: string[],
@@ -1624,95 +2057,239 @@ export function parseLineItems(
   sparseText = '',
   tableData?: string[][]
 ): ExtractedProductItem[] {
-  // ── Strategy 1: Grid Table Parsing (When structured tableData is available from PDF) ──
-  if (tableData && tableData.length > 1) {
-    const tableHeaderIdx = tableData.findIndex((row) => {
+  // Derive structured grid automatically when lines are tab/pipe-delimited
+  // Skip when lines don't carry a clear multi-column tabular layout or leave multi-line descriptions to append cleanly
+  let effectiveTableData = tableData;
+  if ((!effectiveTableData || effectiveTableData.length < 2) && headers.length >= 3) {
+    const tabRows: string[][] = [];
+    const nameHeaderIdx = Math.max(
+      0,
+      headers.findIndex((h) => /description|product|particulars|item|goods|article|name/i.test(h))
+    );
+    let sawDelimited = false;
+    for (const l of dataLines) {
+      const trimmed = l.trim();
+      if (!trimmed || isSummaryOrFooterRow(trimmed)) break;
+      if (l.includes('\t')) {
+        sawDelimited = true;
+        tabRows.push(l.split('\t').map((c) => c.trim()));
+      } else if ((l.match(/\|/g) || []).length >= 2) {
+        sawDelimited = true;
+        tabRows.push(l.split('|').map((c) => c.trim()).filter(Boolean));
+      } else if (tabRows.length > 0 && !/\d{3,}/.test(trimmed) && /[a-zA-Z]{2,}/.test(trimmed)) {
+        // Multi-line wrapped product description belonging to previous row
+        const prev = tabRows[tabRows.length - 1];
+        prev[nameHeaderIdx] = prev[nameHeaderIdx] ? `${prev[nameHeaderIdx]} ${trimmed}`.trim() : trimmed;
+      }
+    }
+    if (sawDelimited && tabRows.length > 0) {
+      effectiveTableData = [headers, ...tabRows];
+    }
+  }
+
+  // ── Strategy 1: Grid Table Parsing (Works with ANY column names via fuzzy headers + content inference) ──
+  if (effectiveTableData && effectiveTableData.length > 1) {
+    let tableHeaderIdx = effectiveTableData.findIndex((row) => {
       const joined = row.join(' ').toLowerCase();
-      return (joined.includes('description') || joined.includes('product') || joined.includes('item') || joined.includes('particulars')) &&
-             (joined.includes('qty') || joined.includes('quantity') || joined.includes('rate') || joined.includes('hsn') || joined.includes('amount'));
+      return (
+        (joined.includes('description') ||
+          joined.includes('product') ||
+          joined.includes('particulars') ||
+          joined.includes('item') ||
+          joined.includes('goods') ||
+          joined.includes('article')) &&
+        (joined.includes('qty') ||
+          joined.includes('quantity') ||
+          joined.includes('rate') ||
+          joined.includes('hsn') ||
+          joined.includes('amount') ||
+          joined.includes('price') ||
+          joined.includes('total'))
+      );
     });
 
+    // If headers were custom/renamed ("column name can be anything"), still use row 0 when grid has >= 3 cols
+    if (tableHeaderIdx < 0 && effectiveTableData[0].length >= 3 && effectiveTableData.slice(1).some((r) => r.filter(Boolean).length >= 2)) {
+      tableHeaderIdx = 0;
+    }
+
     if (tableHeaderIdx >= 0) {
-      const headerRow = tableData[tableHeaderIdx];
-      const nameColIdx = headerRow.findIndex((h) => /description|product|particulars|item/i.test(h));
-      const hsnColIdx = headerRow.findIndex((h) => /hsn|sac/i.test(h));
-      const sizeColIdx = headerRow.findIndex((h) => /\bsize\b/i.test(h));
-      const boxColIdx = headerRow.findIndex((h) => /\b(box|boxes|bx|ctn|carton|bundle)\b/i.test(h));
-      const pcsColIdx = headerRow.findIndex((h) => /\b(pcs|pieces|total\s*qty|billed\s*qty)\b/i.test(h));
-      const qtyColIdx = pcsColIdx >= 0 ? pcsColIdx : headerRow.findIndex((h) => /\b(qty|quantity|units|nos)\b/i.test(h));
-      const uomColIdx = headerRow.findIndex((h) => /\b(uom|unit|pkg)\b/i.test(h));
-      const rateColIdx = headerRow.findIndex((h) => /\b(rate|price|unit price)\b/i.test(h));
-      const taxableColIdx = headerRow.findIndex((h) => /taxable/i.test(h));
-      const gstColIdx = headerRow.findIndex((h) => /gst|tax %|tax rate|cgst|igst/i.test(h));
-      const totalColIdx = headerRow.findIndex((h) => /total|amount after tax|net amount|amount/i.test(h));
+      const headerRow = effectiveTableData[tableHeaderIdx].map((h) => normalizeCellForGrid(h));
+      const sampleRows = effectiveTableData.slice(tableHeaderIdx + 1).filter((r) => !isSummaryOrFooterRow(r.join(' ')));
+      const cols = classifyDynamicTableColumns(headerRow, sampleRows, columnMap);
 
-      const gridItems: ExtractedProductItem[] = [];
-      let rowSeq = 1;
+      if (cols.nameColIdx >= 0) {
+        // Detect if serial number merged into nameCol (e.g. "1 Silk", "2 Cotton" when "#" header collapsed)
+        const nonBlankSampleNames = sampleRows
+          .map((r) => normalizeCellForGrid(r[cols.nameColIdx]))
+          .filter(Boolean);
+        const stripSequentialSnoFromName =
+          cols.snoColIdx < 0 &&
+          nonBlankSampleNames.length >= 1 &&
+          nonBlankSampleNames.every((nm, i) => {
+            const m = nm.match(/^(\d{1,2})[.)\s]+([A-Za-z].*)$/);
+            return Boolean(m && parseInt(m[1], 10) <= i + 3);
+          });
 
-      for (let r = tableHeaderIdx + 1; r < tableData.length; r++) {
-        const row = tableData[r];
-        const rowJoined = row.join(' ').trim();
-        if (!rowJoined || isSummaryOrFooterRow(rowJoined) || /^\*/.test(rowJoined)) continue;
+        const gridItems: ExtractedProductItem[] = [];
+        let rowSeq = 1;
 
-        const nameCell = nameColIdx >= 0 ? (row[nameColIdx] || '').trim() : '';
-        if (isSummaryOrFooterRow(nameCell) || /^\*/.test(nameCell)) continue;
-        const cellIsDitto = isDittoProductName(nameCell);
-        const nameRaw = cleanInvoiceProductName(nameCell);
-        if (!nameRaw && !cellIsDitto) continue;
+        for (let r = tableHeaderIdx + 1; r < effectiveTableData.length; r++) {
+          const row = effectiveTableData[r];
+          const rowJoined = row.join(' ').trim();
+          if (!rowJoined || isSummaryOrFooterRow(rowJoined) || /^\*/.test(rowJoined)) continue;
 
-        const hsnRaw = hsnColIdx >= 0 ? (row[hsnColIdx] || '').replace(/[^0-9]/g, '') : '';
-        const sizeRaw = sizeColIdx >= 0 ? (row[sizeColIdx] || '').trim() : '';
-        const qtyRaw = qtyColIdx >= 0 ? row[qtyColIdx] : '1';
-        const uomRaw = uomColIdx >= 0 ? row[uomColIdx] : '';
-        const { qty, uom } = parseUomAndQty(qtyRaw, uomRaw, nameRaw);
+          let nameCell = cols.nameColIdx >= 0 ? normalizeCellForGrid(row[cols.nameColIdx]) : '';
+          if (stripSequentialSnoFromName) {
+            nameCell = nameCell.replace(/^\d{1,2}[.)\s]+(?=[A-Za-z])/, '').trim();
+          }
+          nameCell = nameCell.replace(/\s+[=]+$/, '').trim();
+          if (isSummaryOrFooterRow(nameCell) || /^\*/.test(nameCell)) continue;
+          const cellIsDitto = isDittoProductName(nameCell);
+          const nameRaw = cleanInvoiceProductName(nameCell);
+          if (!nameRaw && !cellIsDitto) continue;
 
-        const rateNum = rateColIdx >= 0 ? parseFloat((row[rateColIdx] || '').replace(/,/g, '').replace(/[^\d.-]/g, '')) || 0 : 0;
-        const taxableNum = taxableColIdx >= 0 ? parseFloat((row[taxableColIdx] || '').replace(/,/g, '').replace(/[^\d.-]/g, '')) || 0 : 0;
-        const totalNum = totalColIdx >= 0 ? parseFloat((row[totalColIdx] || '').replace(/,/g, '').replace(/[^\d.-]/g, '')) || 0 : 0;
+          const hsnRaw = cols.hsnColIdx >= 0 ? (row[cols.hsnColIdx] || '').replace(/[^0-9]/g, '') : '';
+          let sizeRaw = cols.sizeColIdx >= 0 ? normalizeCellForGrid(row[cols.sizeColIdx]) : '';
+          if (/^(?:—|-+|n\/?a|nil|none)$/i.test(sizeRaw)) sizeRaw = '';
 
-        let gstRate = '5%';
-        if (gstColIdx >= 0 && row[gstColIdx]) {
-          const gm = row[gstColIdx].match(/([0-9]+(?:\.[0-9]+)?)/);
-          if (gm) gstRate = `${gm[1]}%`;
+          const qtyRaw = cols.qtyColIdx >= 0 ? normalizeCellForGrid(row[cols.qtyColIdx]) : '1';
+          const uomRaw = cols.uomColIdx >= 0 ? normalizeCellForGrid(row[cols.uomColIdx]) : '';
+          const { qty, uom } = parseUomAndQty(qtyRaw || '1', uomRaw, nameRaw);
+          const qVal = parseFloat(qty) || 1;
+
+          const rawRateStr = cols.rateColIdx >= 0 ? row[cols.rateColIdx] : '';
+          const rawDiscStr = cols.discountColIdx >= 0 ? row[cols.discountColIdx] : '';
+          const rawTaxableStr = cols.taxableColIdx >= 0 ? row[cols.taxableColIdx] : '';
+          const rawTotalStr = cols.totalColIdx >= 0 ? row[cols.totalColIdx] : '';
+
+          let rateNum = cleanCellNumber(rawRateStr) || 0;
+          let discNum = cleanCellNumber(rawDiscStr) || 0;
+          let taxableNum = cleanCellNumber(rawTaxableStr) || 0;
+          let totalNum = cleanCellNumber(rawTotalStr) || 0;
+          const cgstNum = cols.cgstColIdx >= 0 ? cleanCellNumber(row[cols.cgstColIdx]) || 0 : 0;
+          const sgstNum = cols.sgstColIdx >= 0 ? cleanCellNumber(row[cols.sgstColIdx]) || 0 : 0;
+          const igstNum = cols.igstColIdx >= 0 ? cleanCellNumber(row[cols.igstColIdx]) || 0 : 0;
+
+          // Arithmetic missing-decimal recovery (e.g., "180000" -> "1800.00" when Qty*Rate=1800, "10000" -> "100.00")
+          if (rateNum > 0 && qVal > 0) {
+            const expectedGross = rateNum * qVal;
+            if (taxableNum > expectedGross * 10) {
+              const recoveredTax = recoverMissingDecimalByTarget(rawTaxableStr, taxableNum, expectedGross);
+              if (recoveredTax !== null && recoveredTax !== taxableNum) {
+                taxableNum = recoveredTax;
+              } else if (totalNum > 0) {
+                const recoveredViaTotal = recoverMissingDecimalByTarget(rawTaxableStr, taxableNum, totalNum);
+                if (recoveredViaTotal !== null) taxableNum = recoveredViaTotal;
+              }
+            }
+            if (discNum > expectedGross && taxableNum > 0 && taxableNum <= expectedGross) {
+              const recoveredDisc = recoverMissingDecimalByTarget(rawDiscStr, discNum, expectedGross - taxableNum);
+              if (recoveredDisc !== null) discNum = recoveredDisc;
+            }
+            // If taxable came in lower by discount and disc still lacked decimal dot
+            if (discNum > rateNum && Math.abs(expectedGross - discNum / 100 - taxableNum) <= 2) {
+              discNum = discNum / 100;
+            }
+            if (rateNum > 0 && taxableNum > expectedGross * 10 && discNum === 0) {
+              const recoveredTax2 = recoverMissingDecimalByTarget(rawTaxableStr, taxableNum, expectedGross);
+              if (recoveredTax2 !== null) taxableNum = recoveredTax2;
+            }
+            if (totalNum > expectedGross * 20) {
+              const recoveredTotal = recoverMissingDecimalByTarget(rawTotalStr, totalNum, taxableNum > 0 ? taxableNum * 1.1 : expectedGross * 1.1);
+              if (recoveredTotal !== null) totalNum = recoveredTotal;
+            }
+          }
+
+          let gstRate = '5%';
+          let gstFromTaxCell = false;
+          if (cols.gstColIdx >= 0 && row[cols.gstColIdx]) {
+            const gstRaw = row[cols.gstColIdx].trim();
+            const gm = gstRaw.match(/^([0-9]+(?:\.[0-9]+)?)\s*%?$/);
+            const gVal = gm ? parseFloat(gm[1]) : NaN;
+            if (!isNaN(gVal) && gVal >= 0 && gVal <= 40) {
+              gstRate = `${gm![1]}%`;
+              gstFromTaxCell = true;
+            }
+          }
+          if (!gstFromTaxCell && cols.taxPerUnitColIdx >= 0 && row[cols.taxPerUnitColIdx]) {
+            // Handle "₹14.97 (3)" / "15.00 (3%)" where rate% appears inside parentheses
+            const pctParen = row[cols.taxPerUnitColIdx].match(/\(\s*([0-9]+(?:\.[0-9]+)?)\s*%?\s*\)/);
+            const gVal = pctParen ? parseFloat(pctParen[1]) : NaN;
+            if (!isNaN(gVal) && gVal >= 0 && gVal <= 40) {
+              gstRate = `${pctParen![1]}%`;
+              gstFromTaxCell = true;
+            }
+          }
+
+          // Recover OCR "₹" -> leading "2" misread on Rate/Total when arithmetic proves it
+          // e.g., Raw Rate "2499.00" with Qty=1, GST=3%, Amount="513.97" -> stripping leading "2" gives 499.00 (499*1.03 = 513.97)
+          const cleanRateToken = (rawRateStr || '').replace(/[^\d.]/g, '');
+          if (cleanRateToken.startsWith('2') && cleanRateToken.length >= 4 && totalNum > 0 && qVal > 0 && rateNum * qVal > totalNum * 1.8) {
+            const strippedRate = parseFloat(cleanRateToken.slice(1));
+            const factor = gstFromTaxCell ? 1 + parseFloat(gstRate) / 100 : 1;
+            if (strippedRate > 0 && Math.abs(strippedRate * qVal * factor - totalNum) <= Math.max(2, totalNum * 0.05)) {
+              rateNum = strippedRate;
+            }
+          }
+          const cleanTotalToken = (rawTotalStr || '').replace(/[^\d.]/g, '');
+          if (cleanTotalToken.startsWith('2') && cleanTotalToken.length >= 5 && rateNum > 0 && qVal > 0 && totalNum > rateNum * qVal * 1.8) {
+            const strippedTotal = parseFloat(cleanTotalToken.slice(1));
+            if (strippedTotal > 0 && Math.abs(strippedTotal - rateNum * qVal) <= Math.max(5, rateNum * qVal * 0.35)) {
+              totalNum = strippedTotal;
+            }
+          }
+
+          if (!gstFromTaxCell && taxableNum > 0 && totalNum > taxableNum) {
+            const implied = Math.round(((totalNum - taxableNum) / taxableNum) * 100);
+            if ([0, 3, 5, 12, 18, 28].includes(implied)) gstRate = `${implied}%`;
+          } else if (!gstFromTaxCell && rateNum > 0 && qVal > 0 && totalNum > rateNum * qVal) {
+            const implied = Math.round(((totalNum - rateNum * qVal) / (rateNum * qVal)) * 100);
+            if ([3, 5, 12, 18, 28].includes(implied)) gstRate = `${implied}%`;
+          }
+          const gstVal = parseFloat(gstRate.replace('%', '')) || 5;
+
+          // Cost Price in software equals the printed Rate from the supplier bill whenever available
+          let costPrice = '';
+          if (rateNum > 0) {
+            costPrice = rateNum.toFixed(2);
+          } else if (taxableNum > 0 && qVal > 0) {
+            costPrice = (taxableNum / qVal).toFixed(2);
+          } else if (totalNum > 0 && qVal > 0) {
+            costPrice = (totalNum / qVal).toFixed(2);
+          }
+
+          const mrpVal = cols.mrpColIdx >= 0 ? cleanCellNumber(row[cols.mrpColIdx]) : null;
+          const barcodeRaw = cols.barcodeColIdx >= 0 ? normalizeCellForGrid(row[cols.barcodeColIdx]) : '';
+
+          gridItems.push({
+            id: `inv-item-${rowSeq++}`,
+            name: nameRaw,
+            size: sizeRaw,
+            barcode: barcodeRaw || undefined,
+            mrp: mrpVal !== null && mrpVal > 0 ? mrpVal.toFixed(2) : undefined,
+            uom,
+            sellingPrice: '',
+            costPrice,
+            hsn: hsnRaw,
+            gstRate,
+            priceInclusive: 'Yes',
+            openingStock: !isNaN(qVal) && Math.floor(qVal) === qVal ? Math.floor(qVal).toString() : qty,
+            rawRate: rateNum > 0 ? rateNum.toFixed(2) : rawRateStr,
+            rawQty: qty,
+            rawBox: cols.boxColIdx >= 0 ? normalizeCellForGrid(row[cols.boxColIdx]) : undefined,
+            rawDiscount: discNum > 0 ? discNum.toFixed(2) : rawDiscStr,
+            rawTaxable: taxableNum > 0 ? taxableNum.toFixed(2) : rawTaxableStr,
+            rawTotal: totalNum > 0 ? totalNum.toFixed(2) : rawTotalStr,
+            isDitto: cellIsDitto,
+            confidence: 'high',
+            flags: ['Selling Price required'],
+          });
         }
 
-        const qVal = parseFloat(qty) || 1;
-        const gstVal = parseFloat(gstRate.replace('%', '')) || 5;
-
-        // Cost Price: prefer exact unit rate from the bill when available
-        let costPrice = '';
-        if (rateNum > 0) {
-          costPrice = rateNum.toFixed(2);
-        } else if (totalNum > 0 && qVal > 0) {
-          costPrice = (totalNum / qVal).toFixed(2);
-        } else if (taxableNum > 0 && qVal > 0) {
-          costPrice = ((taxableNum * (1 + gstVal / 100)) / qVal).toFixed(2);
-        }
-
-        gridItems.push({
-          id: `inv-item-${rowSeq++}`,
-          name: nameRaw,
-          size: sizeRaw,
-          uom,
-          sellingPrice: '', // Kept empty per requirement
-          costPrice,
-          hsn: hsnRaw,
-          gstRate,
-          priceInclusive: 'Yes',
-          openingStock: !isNaN(qVal) && Math.floor(qVal) === qVal ? Math.floor(qVal).toString() : qty,
-          rawRate: row[rateColIdx],
-          rawQty: qty,
-          rawBox: boxColIdx >= 0 ? (row[boxColIdx] || '').trim() : undefined,
-          rawTaxable: row[taxableColIdx],
-          rawTotal: row[totalColIdx],
-          isDitto: cellIsDitto,
-          confidence: 'high',
-          flags: ['Selling Price required'],
-        });
+        const validGrid = applyDittoNames(gridItems).filter(isValidProductRow);
+        if (validGrid.length > 0) return validGrid;
       }
-
-      const validGrid = applyDittoNames(gridItems).filter(isValidProductRow);
-      if (validGrid.length > 0) return validGrid;
     }
   }
 

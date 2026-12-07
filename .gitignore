@@ -3,6 +3,7 @@ dist/
 build/
 .env
 .env.local
+config/google-vision-key.json
 *.log
 npm-debug.log*
 yarn-debug.log*

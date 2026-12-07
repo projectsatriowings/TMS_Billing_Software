@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
+import { Crown } from 'lucide-react';
 import './userManagement.css';
 import {
   fetchUserManagementSummary,
@@ -31,7 +32,7 @@ import {
   type BranchCashierItem,
   type BranchCashierInput,
 } from '../../api.ts';
-import type { Branch } from '../../api.ts';
+import type { Branch, CustomerSubscription } from '../../api.ts';
 import { DeleteConfirmModal, type DeleteEntityType } from './DeleteConfirmModal.tsx';
 import { MailStatusBadge } from './MailStatusBadge.tsx';
 import { resendUserCredentials, testMailConnection } from '../../api.ts';
@@ -235,10 +236,16 @@ interface ToastMessage {
 
 interface UserManagementViewProps {
   isStoreManagerEnabled?: boolean;
+  isMultiBranchEnabled?: boolean;
+  customerSubscription?: CustomerSubscription | null;
+  onUpgradePlan?: (featureLabel?: string) => void;
 }
 
 export const UserManagementView: React.FC<UserManagementViewProps> = ({
   isStoreManagerEnabled: propStoreManagerEnabled,
+  isMultiBranchEnabled,
+  customerSubscription,
+  onUpgradePlan,
 }) => {
   const isStoreManagerEnabled = useMemo(() => {
     if (propStoreManagerEnabled !== undefined) return propStoreManagerEnabled;
@@ -328,11 +335,45 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const activeBranchIds = new Set(branches.map((b) => b.id));
   const computedManagersTotal = managers.length;
   const computedManagersAssigned = managers.filter((m) => Boolean(m.branchId && activeBranchIds.has(m.branchId))).length;
+
+  // Plan & capacity enforcement from Developer Access Control
+  const multiBranchUnlocked =
+    isMultiBranchEnabled !== undefined
+      ? isMultiBranchEnabled
+      : customerSubscription?.effectiveFeatures
+        ? Boolean(customerSubscription.effectiveFeatures.multi_branch)
+        : true;
+  const maxBranches = customerSubscription?.effectiveLimits?.maxBranches ?? 999;
+  const maxManagers = customerSubscription?.effectiveLimits?.maxManagers ?? 999;
+  const maxCashiers = customerSubscription?.effectiveLimits?.maxCashiers ?? 999;
+  const maxCounters = customerSubscription?.effectiveLimits?.maxCounters ?? 999;
+  const userCountersCount = counters.filter((c) => c.code !== 'ADMIN-POS' && !c.code.endsWith('-MGR')).length;
+  const branchCap = multiBranchUnlocked ? (maxBranches >= 999 ? Infinity : maxBranches) : 1;
+  const canCreateBranch = multiBranchUnlocked && branches.length < branchCap;
+  const canCreateManager = multiBranchUnlocked && isStoreManagerEnabled && (maxManagers >= 999 || managers.length < maxManagers);
+  const canCreateCashier = maxCashiers >= 999 || cashiers.length < maxCashiers * Math.max(1, branches.length);
+  const canCreateCounter = maxCounters >= 999 || userCountersCount < maxCounters * Math.max(1, branches.length);
+
+  const triggerPlanUpgrade = (label: string, fallbackMsg: string) => {
+    if (onUpgradePlan) {
+      onUpgradePlan(label);
+    } else {
+      showToast(fallbackMsg, true);
+    }
+  };
   const computedManagersUnassigned = computedManagersTotal - computedManagersAssigned;
 
-  const computedCounterTotal = counters.length;
-  const computedCounterActive = counters.filter((c) => c.status === 'ACTIVE').length;
-  const computedCounterBranches = new Set(counters.map((c) => c.branch.id)).size;
+  const visibleCounters = useMemo(
+    () =>
+      counters.filter(
+        (c) => !c.code.toUpperCase().endsWith('-MGR') && !c.name.toLowerCase().startsWith('manager counter')
+      ),
+    [counters]
+  );
+
+  const computedCounterTotal = visibleCounters.length;
+  const computedCounterActive = visibleCounters.filter((c) => c.status === 'ACTIVE').length;
+  const computedCounterBranches = new Set(visibleCounters.map((c) => c.branch.id)).size;
 
   // Prefer computed values from the live loaded tables, falling back to summary
   const displayBranchesTotal = branches.length > 0 ? computedBranchTotal : summary.branches.total;
@@ -347,9 +388,9 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const displayCashiersActive = cashiers.filter((c) => c.status === 'ACTIVE').length;
   const displayCashiersInactive = cashiers.filter((c) => c.status === 'DISABLED').length;
 
-  const displayCountersTotal = counters.length > 0 ? computedCounterTotal : summary.counters.total;
-  const displayCountersActive = counters.length > 0 ? computedCounterActive : summary.counters.active;
-  const displayCounterBranches = counters.length > 0 ? computedCounterBranches : summary.counters.branches;
+  const displayCountersTotal = visibleCounters.length > 0 ? computedCounterTotal : summary.counters.total;
+  const displayCountersActive = visibleCounters.length > 0 ? computedCounterActive : summary.counters.active;
+  const displayCounterBranches = visibleCounters.length > 0 ? computedCounterBranches : summary.counters.branches;
 
   // Toast
   const [toast, setToast] = useState<ToastMessage | null>(null);
@@ -543,6 +584,15 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
 
   // Open Drawer in Create Mode
   const openAddManagerDrawer = (preselectedBranchId?: string) => {
+    if (!canCreateManager) {
+      triggerPlanUpgrade(
+        !multiBranchUnlocked ? 'Multi-Branch Access' : 'Store Managers Limit',
+        !multiBranchUnlocked
+          ? 'Multi-Branch Access is required to create Store Managers. Upgrade your plan.'
+          : `Store Manager limit reached (${managers.length}/${maxManagers}). Upgrade your plan.`
+      );
+      return;
+    }
     setEditingManager(null);
     setDrawerPreselectedBranchId(preselectedBranchId || null);
     setFormName('');
@@ -988,6 +1038,13 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   const [isSubmittingCashier, setIsSubmittingCashier] = useState(false);
 
   const openAddCashierDrawer = () => {
+    if (!canCreateCashier) {
+      triggerPlanUpgrade(
+        'Cashiers / Branch Limit',
+        `Cashier limit reached (${cashiers.length}/${maxCashiers}). Upgrade your plan.`
+      );
+      return;
+    }
     setCashierDrawer({
       open: true,
       mode: 'create',
@@ -1208,6 +1265,15 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   });
 
   const openCreateBranchModal = () => {
+    if (!canCreateBranch) {
+      triggerPlanUpgrade(
+        'Multi-Branch Access',
+        !multiBranchUnlocked
+          ? 'Multi-Branch Access is disabled on your plan. Upgrade your plan to create more branches.'
+          : `Branch limit reached (${branches.length}/${maxBranches}). Upgrade your plan.`
+      );
+      return;
+    }
     setBranchModal({
       open: true,
       mode: 'create',
@@ -1298,6 +1364,13 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
   });
 
   const openCreateCounterModal = () => {
+    if (!canCreateCounter) {
+      triggerPlanUpgrade(
+        'Counters / Branch Limit',
+        `Counter limit reached (${userCountersCount}/${maxCounters}). Upgrade your plan.`
+      );
+      return;
+    }
     const defaultBranchId = branches.length > 0 ? branches[0].id : '';
     setCounterModal({
       open: true,
@@ -1432,34 +1505,85 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             <p>Manage store managers, branches, cashiers and billing counters.</p>
           </div>
           <div className="um-header-actions">
-            <button
-              type="button"
-              className="um-btn-base um-btn-secondary"
-              onClick={openCreateBranchModal}
-              aria-label="Create branch"
-            >
-              <Icons.Building />
-              <span>Create branch</span>
-            </button>
-            <button
-              type="button"
-              className="um-btn-base um-btn-primary"
-              onClick={openAddCashierDrawer}
-              aria-label="Add cashier"
-            >
-              <Icons.UserPlus />
-              <span>Add cashier</span>
-            </button>
-            <button
-              type="button"
-              className="um-btn-base um-btn-secondary"
-              onClick={openCreateCounterModal}
-              aria-label="Add counter"
-            >
-              <Icons.Monitor />
-              <span>Add counter</span>
-            </button>
-            {isStoreManagerEnabled && (
+            {canCreateBranch ? (
+              <button
+                type="button"
+                className="um-btn-base um-btn-secondary"
+                onClick={openCreateBranchModal}
+                aria-label="Create branch"
+              >
+                <Icons.Building />
+                <span>Create branch</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="plan-locked-chip-light"
+                style={{ flex: 'unset' }}
+                onClick={openCreateBranchModal}
+                title="Upgrade Plan to create branches"
+                aria-label="Create branch Upgrade Plan"
+              >
+                <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                <span className="plan-locked-stack">
+                  <span className="plan-locked-title">Create branch</span>
+                  <span className="plan-locked-sub-light">Upgrade Plan</span>
+                </span>
+              </button>
+            )}
+            {canCreateCashier ? (
+              <button
+                type="button"
+                className="um-btn-base um-btn-primary"
+                onClick={openAddCashierDrawer}
+                aria-label="Add cashier"
+              >
+                <Icons.UserPlus />
+                <span>Add cashier</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="plan-locked-chip-dark"
+                style={{ flex: 'unset' }}
+                onClick={openAddCashierDrawer}
+                title={`Cashier limit reached (${cashiers.length}/${maxCashiers}) — Upgrade Plan`}
+                aria-label="Add cashier Upgrade Plan"
+              >
+                <Crown size={15} color="#facc15" style={{ flexShrink: 0 }} />
+                <span className="plan-locked-stack">
+                  <span className="plan-locked-title">Add cashier</span>
+                  <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                </span>
+              </button>
+            )}
+            {canCreateCounter ? (
+              <button
+                type="button"
+                className="um-btn-base um-btn-secondary"
+                onClick={openCreateCounterModal}
+                aria-label="Add counter"
+              >
+                <Icons.Monitor />
+                <span>Add counter</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="plan-locked-chip-light"
+                style={{ flex: 'unset' }}
+                onClick={openCreateCounterModal}
+                title={`Counter limit reached (${userCountersCount}/${maxCounters}) — Upgrade Plan`}
+                aria-label="Add counter Upgrade Plan"
+              >
+                <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                <span className="plan-locked-stack">
+                  <span className="plan-locked-title">Add counter</span>
+                  <span className="plan-locked-sub-light">Upgrade Plan</span>
+                </span>
+              </button>
+            )}
+            {canCreateManager ? (
               <button
                 type="button"
                 className="um-btn-base um-btn-primary"
@@ -1468,6 +1592,21 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
               >
                 <Icons.UserPlus />
                 <span>Add store manager</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="plan-locked-chip-dark"
+                style={{ flex: 'unset' }}
+                onClick={() => openAddManagerDrawer()}
+                title={!multiBranchUnlocked ? 'Multi-Branch Access required — Upgrade Plan' : `Store Manager limit reached (${managers.length}/${maxManagers}) — Upgrade Plan`}
+                aria-label="Add store manager Upgrade Plan"
+              >
+                <Crown size={15} color="#facc15" style={{ flexShrink: 0 }} />
+                <span className="plan-locked-stack">
+                  <span className="plan-locked-title">Add store manager</span>
+                  <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                </span>
               </button>
             )}
           </div>
@@ -1896,7 +2035,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                                 <Icons.Pencil />
                                 <span className="um-tooltip">Edit branch</span>
                               </button>
-                              {isStoreManagerEnabled && (
+                              {canCreateManager ? (
                                 <button
                                   type="button"
                                   className="um-action-btn manager"
@@ -1906,6 +2045,18 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                                 >
                                   <Icons.UserPlus />
                                   <span className="um-tooltip">{br.managerName ? 'Change manager' : 'Assign manager'}</span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="um-action-btn manager"
+                                  style={{ borderColor: '#fde047', background: '#fefce8', color: '#ca8a04' }}
+                                  onClick={() => openAddManagerDrawer(br.id)}
+                                  aria-label="Upgrade Plan to assign Store Manager"
+                                  title="Upgrade Plan to assign Store Manager"
+                                >
+                                  <Crown size={14} color="#ca8a04" />
+                                  <span className="um-tooltip">Upgrade Plan</span>
                                 </button>
                               )}
                               <button
@@ -1966,15 +2117,30 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 <option value="DISABLED">Inactive</option>
               </select>
 
-              <button
-                type="button"
-                className="um-btn-base um-btn-primary"
-                onClick={openAddCashierDrawer}
-                style={{ marginLeft: 'auto' }}
-              >
-                <Icons.UserPlus />
-                <span>Add cashier</span>
-              </button>
+              {canCreateCashier ? (
+                <button
+                  type="button"
+                  className="um-btn-base um-btn-primary"
+                  onClick={openAddCashierDrawer}
+                  style={{ marginLeft: 'auto' }}
+                >
+                  <Icons.UserPlus />
+                  <span>Add cashier</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="plan-locked-chip-dark"
+                  onClick={openAddCashierDrawer}
+                  style={{ flex: 'unset', marginLeft: 'auto' }}
+                >
+                  <Crown size={15} color="#facc15" style={{ flexShrink: 0 }} />
+                  <span className="plan-locked-stack">
+                    <span className="plan-locked-title">Add cashier</span>
+                    <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="um-table-container">
@@ -2173,15 +2339,30 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
                 <option value="DISABLED">Disabled</option>
               </select>
 
-              <button
-                type="button"
-                className="um-btn-base um-btn-primary"
-                onClick={openCreateCounterModal}
-                style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-              >
-                <Icons.Monitor />
-                <span>Add counter</span>
-              </button>
+              {canCreateCounter ? (
+                <button
+                  type="button"
+                  className="um-btn-base um-btn-primary"
+                  onClick={openCreateCounterModal}
+                  style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                >
+                  <Icons.Monitor />
+                  <span>Add counter</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="plan-locked-chip-dark"
+                  onClick={openCreateCounterModal}
+                  style={{ flex: 'unset', marginLeft: 'auto' }}
+                >
+                  <Crown size={15} color="#facc15" style={{ flexShrink: 0 }} />
+                  <span className="plan-locked-stack">
+                    <span className="plan-locked-title">Add counter</span>
+                    <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                  </span>
+                </button>
+              )}
             </div>
 
             <div className="um-table-container">
@@ -2357,7 +2538,7 @@ export const UserManagementView: React.FC<UserManagementViewProps> = ({
             </div>
 
             <div className="um-footer-strip">
-              <span>{counters.length} counters</span>
+              <span>{filteredCounters.length} counters</span>
             </div>
           </div>
         )}

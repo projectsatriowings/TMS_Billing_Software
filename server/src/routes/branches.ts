@@ -5,6 +5,7 @@ import { newId } from '../security.ts';
 import { j, type Queryable } from '../db/index.ts';
 import type { Branch, BranchInput } from '../../../shared/types.ts';
 import { getOwnerEmailForTenant, enqueueDeletionAlertEmail } from '../services/mailer.ts';
+import { assertTenantCapacity } from '../services/subscriptionService.ts';
 
 const parseCounters = (v: any): string[] => {
   if (Array.isArray(v)) return v.map(String);
@@ -154,7 +155,10 @@ export function registerBranches(r: Router) {
       }
     }
 
-    const cashierFilter = role === 'cashier' ? " AND c.code != 'ADMIN-POS' AND c.code NOT LIKE '%-MGR'" : "";
+    const cashierFilter =
+      role === 'cashier'
+        ? " AND upper(c.code) <> 'ADMIN-POS' AND upper(c.code) NOT LIKE '%-MGR'"
+        : " AND upper(c.code) NOT LIKE '%-MGR' AND lower(c.name) NOT LIKE 'manager counter%'";
 
     const rows = await ctx.db.query<any>(
       `SELECT b.*, u.name AS manager_name, u.email AS manager_email, u.username AS manager_username,
@@ -209,6 +213,7 @@ return { branches: rows.map(branchView) };
 r.post('/api/branches', requirePerm('settings'), async (ctx) => {
   const b = ctx.body ?? {};
   const tenantId = ctx.user!.tenantId;
+  await assertTenantCapacity(ctx.masterDb, ctx.db, tenantId, 'branch');
 
   const rawCode = V.str(b.code, 'Branch Code', { required: true, max: 20 });
   const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_\-]/g, '');
@@ -903,6 +908,16 @@ r.delete('/api/branches/:id', requirePerm('settings'), async (ctx) => {
 
       stage = 'delete branch';
       await q.exec('DELETE FROM branches WHERE id = ? AND tenant_id = ?', [branchId, tenantId]);
+
+      const remBranches = await q.query<{ code: string }>(
+        `SELECT code FROM branches WHERE tenant_id = ? AND deleted_at IS NULL ORDER BY code = 'MAIN' DESC, code ASC`,
+        [tenantId]
+      );
+      const nextLocs = remBranches.length > 0 ? remBranches.map((r) => r.code) : ['MAIN'];
+      await q.exec('UPDATE tenants SET locations = ?::jsonb, updated_at = now() WHERE id = ?', [j(nextLocs), tenantId]);
+      if (ctx.db !== ctx.masterDb) {
+        await ctx.masterDb.exec('UPDATE tenants SET locations = ?::jsonb, updated_at = now() WHERE id = ?', [j(nextLocs), tenantId]).catch(() => {});
+      }
     });
   } catch (err: any) {
     if (err instanceof HttpError) throw err;

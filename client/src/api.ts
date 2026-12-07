@@ -1,6 +1,22 @@
 // Typed client API wrapper for Adaptive Billing Platform
 import type { StockTransfer, StockTransferLine, CreateStockTransferInput, StockMove } from '../../shared/types.ts';
 import type { RoleModuleAccessConfig } from '../../shared/modules.ts';
+import type {
+  SubscriptionPlan,
+  CustomerSubscription,
+  SubscriptionHistoryEntry,
+  PlanFeatureDef,
+  PlanFeaturesPayload,
+  PlanLimits,
+} from '../../shared/plans.ts';
+export type {
+  SubscriptionPlan,
+  CustomerSubscription,
+  SubscriptionHistoryEntry,
+  PlanFeatureDef,
+  PlanFeaturesPayload,
+  PlanLimits,
+};
 
 export const getToken = (): string =>
   sessionStorage.getItem('billing_token') || sessionStorage.getItem('token') ||
@@ -1620,6 +1636,7 @@ export const bulkImportItems = (
   supplierId?: string | null,
   supplierInvoiceNumber?: string | null,
   gstAmountRupees?: number,
+  supplierName?: string | null,
 ) =>
   api<BulkImportResult>('/api/items/bulk-import', {
     method: 'POST',
@@ -1628,6 +1645,7 @@ export const bulkImportItems = (
       importBatchId,
       branchId: branchId || undefined,
       supplierId: supplierId || undefined,
+      supplierName: supplierName || undefined,
       supplierInvoiceNumber: supplierInvoiceNumber || undefined,
       gstAmountMinor: typeof gstAmountRupees === 'number' && !isNaN(gstAmountRupees) ? Math.round(gstAmountRupees * 100) : 0,
       gstAmountRupees: typeof gstAmountRupees === 'number' && !isNaN(gstAmountRupees) ? gstAmountRupees : 0,
@@ -3555,7 +3573,7 @@ export interface IntelligentInvoiceSummary {
 export interface InvoiceProcessingCapabilities {
   localPreprocessing: boolean;
   localOcrEngine: string;
-  cloudOcrProvider: 'google-document-ai' | 'none';
+  cloudOcrProvider: 'google-vision' | 'google-document-ai' | 'none';
   cloudOcrConfigured: boolean;
   aiProvider: 'gemini-vision' | 'none';
   aiConfigured: boolean;
@@ -4418,6 +4436,271 @@ export const createSupplierReplacement = (data: {
       body: JSON.stringify(data),
     },
   );
+
+// ── SaaS Subscriptions, Developer Portal & Neon Control Plane ───────────────
+export const fetchPublicPlans = () =>
+  api<{ success: boolean; plans: SubscriptionPlan[]; featureCatalog: PlanFeatureDef[] }>('/api/subscription/plans');
+
+export const fetchMySubscription = () =>
+  api<{ success: boolean; subscription: CustomerSubscription; featureCatalog: PlanFeatureDef[] }>('/api/subscription/me');
+
+export const requestPlanRenewalOrUpgrade = (payload: {
+  planId?: string;
+  planCode?: string;
+  proStoreOption?: number;
+  billingCycle?: 'monthly' | 'yearly';
+  paymentRef?: string;
+  notes?: string;
+}) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>('/api/subscription/me/renew', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const adminFetchPlans = () =>
+  api<{ success: boolean; plans: SubscriptionPlan[]; featureCatalog: PlanFeatureDef[] }>('/api/admin/plans');
+
+export const adminCreatePlan = (payload: Partial<SubscriptionPlan>) =>
+  api<{ success: boolean; plan: SubscriptionPlan }>('/api/admin/plans', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const adminUpdatePlan = (id: string, payload: Partial<SubscriptionPlan>) =>
+  api<{ success: boolean; plan: SubscriptionPlan }>(`/api/admin/plans/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+
+export const adminFetchSubscriptions = (params?: {
+  search?: string;
+  plan?: string;
+  status?: string;
+  paymentStatus?: string;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.search) q.set('search', params.search);
+  if (params?.plan && params.plan !== 'ALL') q.set('plan', params.plan);
+  if (params?.status && params.status !== 'ALL') q.set('status', params.status);
+  if (params?.paymentStatus && params.paymentStatus !== 'ALL') q.set('paymentStatus', params.paymentStatus);
+  const qs = q.toString();
+  return api<{
+    success: boolean;
+    subscriptions: CustomerSubscription[];
+    plans: SubscriptionPlan[];
+    featureCatalog: PlanFeatureDef[];
+  }>(`/api/admin/subscriptions${qs ? `?${qs}` : ''}`);
+};
+
+export const adminFetchCustomerSubscription = (tenantId: string) =>
+  api<{ success: boolean; subscription: CustomerSubscription; featureCatalog: PlanFeatureDef[] }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}`
+  );
+
+export const adminUpdateCustomerSubscription = (
+  tenantId: string,
+  payload: {
+    planId?: string;
+    planCode?: string;
+    proStoreOption?: number;
+    billingCycle?: 'monthly' | 'yearly' | 'custom';
+    startDate?: string;
+    expiryDate?: string;
+    status?: string;
+    paymentStatus?: string;
+    paymentAmountMinor?: number;
+    paymentRef?: string;
+    notes?: string;
+    action?: string;
+  }
+) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+
+export const adminUpdateCustomerModuleOverrides = (
+  tenantId: string,
+  payload: {
+    moduleOverrides?: Record<string, boolean>;
+    limitOverrides?: Partial<PlanLimits>;
+    resetToDefaults?: boolean;
+    notes?: string;
+  }
+) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}/modules`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+
+export const adminFetchSubscriptionHistory = (params?: {
+  tenantId?: string;
+  search?: string;
+  action?: string;
+  paymentStatus?: string;
+}) => {
+  const q = new URLSearchParams();
+  if (params?.tenantId) q.set('tenantId', params.tenantId);
+  if (params?.search) q.set('search', params.search);
+  if (params?.action && params.action !== 'ALL') q.set('action', params.action);
+  if (params?.paymentStatus && params.paymentStatus !== 'ALL') q.set('paymentStatus', params.paymentStatus);
+  const qs = q.toString();
+  return api<{ success: boolean; history: SubscriptionHistoryEntry[] }>(
+    `/api/admin/subscription-history${qs ? `?${qs}` : ''}`
+  );
+};
+
+export const adminFetchCustomerRoleModules = (tenantId: string) =>
+  api<{ success: boolean; tenantId: string; access: RoleModuleAccessConfig }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}/role-modules`
+  );
+
+export const adminSaveCustomerRoleModules = (
+  tenantId: string,
+  payload: { access?: RoleModuleAccessConfig; changes?: Array<{ role: 'owner' | 'manager'; moduleKey: string; enabled: boolean }> }
+) =>
+  api<{ success: boolean; message: string; access: RoleModuleAccessConfig }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}/role-modules`,
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }
+  );
+
+export interface TenantDatabaseRow {
+  id: string;
+  shopName: string;
+  ownerName: string | null;
+  email: string | null;
+  mobileNumber: string | null;
+  databaseName: string | null;
+  databaseHost: string | null;
+  subscriptionPlan: string;
+  proStoreOption: number | null;
+  subscriptionStatus: string;
+  paymentStatus: string;
+  provisioningStatus: string;
+  provisioningError: string | null;
+  provisionedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const adminFetchTenantDatabases = () =>
+  api<{
+    success: boolean;
+    tenants: TenantDatabaseRow[];
+    activePools: {
+      activeCount: number;
+      maxActive: number;
+      pools: Array<{
+        tenantId: string;
+        databaseName: string | null;
+        databaseHost: string | null;
+        lastUsedAt: string;
+        idleMs: number;
+      }>;
+    };
+    neonConfigured: boolean;
+    provisionMode: 'database' | 'project';
+  }>('/api/admin/tenants');
+
+export const adminProvisionTenantDatabase = (tenantId: string, forceRetry = false) =>
+  api<{ success: boolean; provisioning: any; subscription?: CustomerSubscription }>(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/provision`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ forceRetry }),
+    }
+  );
+
+export const adminMigrateTenantDatabase = (tenantId: string) =>
+  api<{ success: boolean; tenantId: string; applied: number[] }>(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/migrate`,
+    { method: 'POST', body: JSON.stringify({}) }
+  );
+
+export const adminBackupTenantDatabase = (tenantId: string) =>
+  api<{ success: boolean; backup: any }>(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/backup`,
+    { method: 'POST', body: JSON.stringify({}) }
+  );
+
+export const adminFetchTenantBackups = (tenantId: string) =>
+  api<{ success: boolean; backups: any[] }>(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/backups`
+  );
+
+export const adminFetchTenantProvisioningLogs = (tenantId: string) =>
+  api<{ success: boolean; logs: any[] }>(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/provisioning-logs`
+  );
+
+export const adminDeleteTenantDatabase = (tenantId: string, deleteTenantRecord = false) =>
+  api<{ success: boolean; tenantId: string; databaseDropped: boolean; tenantDeleted: boolean }>(
+    `/api/admin/tenants/${encodeURIComponent(tenantId)}/database?deleteTenantRecord=${deleteTenantRecord ? 'true' : 'false'}`,
+    { method: 'DELETE', body: JSON.stringify({ deleteTenantRecord }) }
+  );
+
+// ── Purchase Invoice OCR (Google Cloud Vision) ──────────────────────────────
+export interface PurchaseInvoiceOcrItem {
+  name: string;
+  matchedItemId: string | null;
+  matchedItemName: string | null;
+  sku: string | null;
+  hsn: string;
+  unit: string;
+  qty: number;
+  costRupees: number;
+  discountRupees: number;
+  taxRateBp: number;
+  trackBatch: boolean;
+  confidence: 'high' | 'medium' | 'low';
+}
+
+export interface PurchaseInvoiceOcrResult {
+  provider: 'google_vision';
+  pages: number;
+  confidence: number | null;
+  deduplicated: boolean;
+  rawText: string;
+  supplier: {
+    matchedSupplierId: string | null;
+    matchedSupplierName: string | null;
+    extractedName: string;
+    extractedGstin: string;
+  };
+  invoice: {
+    invoiceNumber: string;
+    invoiceDate: string;
+    totalRupees: number | null;
+    subtotalRupees: number | null;
+    cgstRupees: number | null;
+    sgstRupees: number | null;
+    igstRupees: number | null;
+    otherChargesRupees: number;
+    discountRupees: number;
+  };
+  items: PurchaseInvoiceOcrItem[];
+  warnings: string[];
+}
+
+export const scanPurchaseInvoiceOcr = (payload: {
+  fileName: string;
+  fileData: string;
+  mimeType?: string;
+}) =>
+  api<{ ok: boolean; ocr: PurchaseInvoiceOcrResult }>('/api/purchases/ocr-extract', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
 
 
 

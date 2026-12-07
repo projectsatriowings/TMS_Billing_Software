@@ -153,7 +153,7 @@ export interface InvoiceAnalysisSummary {
 export interface ProcessingCapabilities {
   localPreprocessing: boolean;
   localOcrEngine: 'tesseract.js+pdf-parse';
-  cloudOcrProvider: 'google-document-ai' | 'none';
+  cloudOcrProvider: 'google-vision' | 'google-document-ai' | 'none';
   cloudOcrConfigured: boolean;
   aiProvider: 'gemini-vision' | 'none';
   aiConfigured: boolean;

@@ -5,6 +5,7 @@ import { newId } from '../security.ts';
 import { audit } from '../audit.ts';
 import { generateUniqueShortSku, generateUniqueInternalBarcode, parseImportNumeric } from '../../../shared/bulkImport.ts';
 import { syncItemStockStatus } from '../services/stockStatus.ts';
+import { assertTenantCapacity } from '../services/subscriptionService.ts';
 
 // ── Supported GST rates (basis points) ──────────────────────────────────────
 const VALID_GST_RATES_BP = new Set([0, 250, 500, 1200, 1800, 2800]);
@@ -304,8 +305,9 @@ export function registerItemsBulk(r: Router) {
     if (b.rows.length === 0) throw bad('rows array is empty', 'VALIDATION', { field: 'rows' });
     if (b.rows.length > 500) throw bad('Cannot import more than 500 products at a time', 'VALIDATION', { field: 'rows' });
 
-    // ── Supplier validation (Optional) ────────
-    const supplierId = toStr(b.supplierId || b.partyId);
+    // ── Supplier validation / resolution (Optional: ID or free-text Supplier Name) ────────
+    let supplierId = toStr(b.supplierId || b.partyId);
+    const inputSupplierName = toStr(b.supplierName || b.supplier);
     const supplierInvoiceNumber = (typeof b.supplierInvoiceNumber === 'string' && b.supplierInvoiceNumber.trim())
       ? b.supplierInvoiceNumber.trim().toUpperCase()
       : (typeof b.invoiceNumber === 'string' && b.invoiceNumber.trim())
@@ -398,6 +400,30 @@ export function registerItemsBulk(r: Router) {
       }
       if (!supplier.active) {
         throw bad(`Supplier "${supplier.name}" is deactivated. Please select an active supplier.`, 'VALIDATION', { field: 'supplierId' });
+      }
+    } else if (inputSupplierName) {
+      const existingSup = await ctx.db.one<{ id: string; name: string; type: string; active: boolean; gstin: string | null }>(
+        `SELECT id, name, type, active, gstin
+         FROM parties
+         WHERE tenant_id = ? AND type = 'supplier' AND lower(trim(name)) = lower(trim(?))
+         LIMIT 1`,
+        [tenantId, inputSupplierName],
+      );
+      if (existingSup) {
+        if (!existingSup.active) {
+          throw bad(`Supplier "${existingSup.name}" is deactivated. Please select an active supplier.`, 'VALIDATION', { field: 'supplierName' });
+        }
+        supplier = existingSup;
+        supplierId = existingSup.id;
+      } else {
+        const newSupId = newId('pty');
+        await ctx.db.exec(
+          `INSERT INTO parties (id, tenant_id, branch_id, type, name, active)
+           VALUES (?, ?, ?, 'supplier', ?, true)`,
+          [newSupId, tenantId, branchId, inputSupplierName],
+        );
+        supplier = { id: newSupId, name: inputSupplierName, type: 'supplier', active: true, gstin: null };
+        supplierId = newSupId;
       }
     }
 
@@ -524,6 +550,11 @@ export function registerItemsBulk(r: Router) {
         barcodesSaved: 0,
         results,
       };
+    }
+
+    const newProductRowsCount = deduplicatedRows.filter((r) => !r.isRestock && !r.matchedItemId).length;
+    if (newProductRowsCount > 0) {
+      await assertTenantCapacity(ctx.masterDb, ctx.db, tenantId, 'product', { increment: newProductRowsCount });
     }
 
     // ── Step 4: Batch Pre-Fetching for Candidates (Zero N+1 Queries) ──────────

@@ -1,6 +1,6 @@
 // Types and rules shared by server and client.
 
-export type Role = 'owner' | 'manager' | 'cashier' | 'accountant' | 'counter';
+export type Role = 'developer' | 'owner' | 'manager' | 'cashier' | 'accountant' | 'counter';
 export const ROLES: Role[] = ['owner', 'manager', 'cashier', 'accountant', 'counter'];
 
 const ALL: Role[] = ['owner', 'manager', 'cashier', 'accountant'];

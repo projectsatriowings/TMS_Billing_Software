@@ -6,7 +6,7 @@ import UPNGModule from '@pdf-lib/upng';
 // to the raw image for every photo.
 const UPNG: typeof UPNGModule = ((UPNGModule as any)?.encode ? UPNGModule : (UPNGModule as any)?.default) as typeof UPNGModule;
 
-export const ALLOWED_INVOICE_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.txt'] as const;
+export const ALLOWED_INVOICE_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.txt'] as const;
 export const MAX_INVOICE_FILE_BYTES = 20 * 1024 * 1024; // 20 MB
 export const MAX_INVOICE_PAGES = 25;
 
@@ -36,15 +36,17 @@ export function validateInvoiceFile(
   const isPdf = mimeType?.includes('pdf') || lower.endsWith('.pdf');
   const isText = mimeType?.startsWith('text/') || lower.endsWith('.txt');
   const isPng = mimeType?.includes('png') || lower.endsWith('.png');
+  const isWebp = mimeType?.includes('webp') || lower.endsWith('.webp');
   const isJpg = mimeType?.includes('jpeg') || mimeType?.includes('jpg') || lower.endsWith('.jpg') || lower.endsWith('.jpeg');
 
-  if (!isPdf && !isText && !isPng && !isJpg) {
-    throw new Error('Unsupported file format. Please upload PDF, JPG, JPEG, or PNG.');
+  if (!isPdf && !isText && !isPng && !isWebp && !isJpg) {
+    throw new Error('Unsupported file format. Please upload PDF, JPG, JPEG, PNG, or WEBP.');
   }
 
   if (isPdf) return { fileType: 'pdf', normalizedMime: 'application/pdf' };
   if (isText) return { fileType: 'text', normalizedMime: 'text/plain' };
   if (isPng) return { fileType: 'image', normalizedMime: 'image/png' };
+  if (isWebp) return { fileType: 'image', normalizedMime: 'image/webp' };
   return { fileType: 'image', normalizedMime: 'image/jpeg' };
 }
 
@@ -197,22 +199,81 @@ export function preprocessInvoiceBuffer(
 
     const totalPixels = width * height;
 
-    // Sample average R/G/B to detect colored paper (e.g., pink/reddish or yellow bills)
+    // Sample average R/G/B and bright-white coverage to distinguish digital/clean-white invoices
+    // (which often have colored blue/dark headers with white text & product thumbnails) from camera paper scans
     let sumR = 0;
     let sumG = 0;
     let sumB = 0;
+    let whitePixels = 0;
     const sampleStep = Math.max(1, Math.floor(totalPixels / 5000));
     let sampleCount = 0;
     for (let i = 0; i < totalPixels; i += sampleStep) {
       const idx = i * 4;
-      sumR += rgba[idx];
-      sumG += rgba[idx + 1];
-      sumB += rgba[idx + 2];
+      const r = rgba[idx];
+      const g = rgba[idx + 1];
+      const b = rgba[idx + 2];
+      sumR += r;
+      sumG += g;
+      sumB += b;
+      if (r >= 232 && g >= 232 && b >= 232) whitePixels++;
       sampleCount++;
     }
     const avgR = sumR / sampleCount;
     const avgB = sumB / sampleCount;
+    const whiteFraction = whitePixels / Math.max(1, sampleCount);
     const isReddishPaper = avgR - avgB > 18;
+    const isCleanDigitalPage = whiteFraction >= 0.55 && !isReddishPaper;
+
+    if (isCleanDigitalPage) {
+      let outRgba = rgba;
+      let outW = width;
+      let outH = height;
+      if (Math.max(width, height) < 1600 && width * height <= 2_500_000) {
+        const w2 = width * 2;
+        const h2 = height * 2;
+        const upscaledRgba = new Uint8Array(w2 * h2 * 4);
+        for (let y = 0; y < h2; y++) {
+          const sy = Math.min(height - 1, y / 2);
+          const y0 = Math.floor(sy);
+          const y1 = Math.min(height - 1, y0 + 1);
+          const fy = sy - y0;
+          for (let x = 0; x < w2; x++) {
+            const sx = Math.min(width - 1, x / 2);
+            const x0 = Math.floor(sx);
+            const x1 = Math.min(width - 1, x0 + 1);
+            const fx = sx - x0;
+            const o = (y * w2 + x) * 4;
+            for (let c = 0; c < 3; c++) {
+              const p00 = rgba[(y0 * width + x0) * 4 + c];
+              const p10 = rgba[(y0 * width + x1) * 4 + c];
+              const p01 = rgba[(y1 * width + x0) * 4 + c];
+              const p11 = rgba[(y1 * width + x1) * 4 + c];
+              upscaledRgba[o + c] = Math.round(
+                (p00 * (1 - fx) + p10 * fx) * (1 - fy) + (p01 * (1 - fx) + p11 * fx) * fy
+              );
+            }
+            upscaledRgba[o + 3] = 255;
+          }
+        }
+        outRgba = upscaledRgba;
+        outW = w2;
+        outH = h2;
+        appliedSteps.push('color_bilinear_upscale_2x');
+      } else {
+        appliedSteps.push('digital_color_preserved');
+      }
+      const pngArrayBuf = UPNG.encode([outRgba.buffer as ArrayBuffer], outW, outH, 0);
+      appliedSteps.push('lossless_png_encode');
+      return {
+        originalBuffer: buffer,
+        processedBuffer: Buffer.from(pngArrayBuf),
+        mimeType: 'image/png',
+        fileType,
+        appliedSteps,
+        width: outW,
+        height: outH,
+      };
+    }
 
     let luma: Uint8Array = new Uint8Array(totalPixels);
     let minLuma = 255;

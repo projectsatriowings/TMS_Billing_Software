@@ -57,6 +57,8 @@ import {
   downloadInvoicePdf,
   triggerBlobDownload,
   withAuthToken,
+  fetchMySubscription,
+  type CustomerSubscription,
 } from './api';
 import { BranchProvider } from './contexts/BranchContext';
 import { CartQtyInput } from './components/CartQtyInput';
@@ -79,7 +81,6 @@ import {
   type SettlementPlan,
 } from '../../shared/returns.ts';
 import { RegisterWizard } from './components/RegisterWizard';
-import { LandingPage } from './components/LandingPage';
 import { LoginPage } from './components/LoginPage';
 import { ChangePasswordView } from './components/auth/ChangePasswordView';
 import { ResetPasswordView } from './components/auth/ResetPasswordView';
@@ -164,7 +165,13 @@ import { StoreManagerDashboard } from './components/dashboards/StoreManagerDashb
 import { fileToOptimizedDataUrl, resolveDriveImageUrl, isGoogleDriveUrl, handleProductImageError } from './imageUtils';
 import { BulkImportModal } from './components/BulkImportModal';
 import { SupplierInvoiceConverterModal } from './components/supplierInvoice/SupplierInvoiceConverterModal';
+import { PurchaseInvoiceOcrModal } from './components/inventory/PurchaseInvoiceOcrModal';
+import { DeveloperSubscriptionPortal, type DeveloperPortalSection } from './components/settings/DeveloperSubscriptionPortal';
+import { PlanAccessControlView } from './components/settings/PlanAccessControlView';
+import { SubscriptionManagementView } from './components/settings/SubscriptionManagementView';
+import { formatTrialCountdown } from '../../shared/plans.ts';
 import { WholesaleBillingView } from './components/wholesale/WholesaleBillingView';
+import type { PurchaseInvoiceOcrResult } from './api';
 import {
   Warehouse,
   LayoutDashboard,
@@ -185,6 +192,15 @@ import {
   LogOut,
   Menu,
   Monitor,
+  Rocket,
+  UserPlus,
+  Hourglass,
+  CheckCircle2,
+  Crown,
+  Sliders,
+  History,
+  Database,
+  Camera,
 } from 'lucide-react';
 import { Html5Qrcode, Html5QrcodeSupportedFormats } from 'html5-qrcode';
 import { PrintBarcodeModal } from './components/PrintBarcodeModal';
@@ -957,6 +973,30 @@ export function App() {
     return true;
   });
 
+  const isDesktopClient = () => {
+    if (typeof window === 'undefined') return false;
+    return Boolean((window as any).electronAPI?.isElectron) || /Electron\//i.test(navigator.userAgent || '');
+  };
+
+  const isFirstTimeDesktopSetup = () => {
+    if (!isDesktopClient()) return false;
+    try {
+      if (getToken()) return false;
+      if (localStorage.getItem('app_account_onboarded') === 'true') return false;
+      if (localStorage.getItem('user') || sessionStorage.getItem('user')) return false;
+      return true;
+    } catch {
+      return true;
+    }
+  };
+
+  const markDesktopAccountOnboarded = () => {
+    try {
+      localStorage.setItem('app_account_onboarded', 'true');
+      (window as any).electronAPI?.markOnboarded?.();
+    } catch { }
+  };
+
   // View routing: 'landing' | 'login' | 'register' | 'selector' | 'dashboard' | 'change-password' | 'reset-password'
   const [view, setView] = useState<'landing' | 'login' | 'register' | 'selector' | 'dashboard' | 'change-password' | 'reset-password'>(() => {
     try {
@@ -964,10 +1004,12 @@ export function App() {
       const hash = (typeof window !== 'undefined' ? window.location.hash.replace('#', '') : '');
       if (hash === 'register') return 'register';
       if (hash === 'reset-password') return 'reset-password';
+      if (hash === 'login' || hash === 'cashier-login' || hash.startsWith('login')) return 'login';
       if (hash === 'landing') return 'landing';
       if (token) return 'dashboard';
+      if (isFirstTimeDesktopSetup()) return 'register';
     } catch { }
-    return 'login';
+    return 'landing';
   });
 
   const persistAuthUserShop = (u: User | null, s: Shop | null) => {
@@ -1054,13 +1096,16 @@ export function App() {
       try { sessionStorage.setItem('app_entered', 'true'); } catch { }
       setActiveTab('dashboard');
       window.location.hash = 'dashboard';
-    } else if (newView === 'landing' || newView === 'login') {
+    } else if (newView === 'landing') {
       try { sessionStorage.removeItem('app_entered'); } catch { }
       try {
         if (window.location.hash) {
           window.history.replaceState(null, '', window.location.pathname + window.location.search);
         }
       } catch { }
+    } else if (newView === 'login') {
+      try { sessionStorage.removeItem('app_entered'); } catch { }
+      window.location.hash = 'login';
     } else {
       window.location.hash = newView;
     }
@@ -1402,11 +1447,26 @@ export function App() {
   const isSuperAdminUser = Boolean(
     user && (user.role === 'owner' || user.role === 'admin' || String(user.role).toUpperCase() === 'SUPER_ADMIN')
   );
+  const isDeveloperUser = Boolean(user && user.role === 'developer');
+
+  const DEV_NAV_ITEMS = useMemo(() => ([
+    { tab: 'Developer Dashboard', label: 'Developer Dashboard', icon: Rocket },
+    { tab: 'New Customers', label: 'New Customers', icon: UserPlus },
+    { tab: 'Trial Customers', label: 'Trial Customers', icon: Hourglass },
+    { tab: 'Active Customers', label: 'Active Customers', icon: CheckCircle2 },
+    { tab: 'Plan Management', label: 'Plan Management', icon: Crown },
+    { tab: 'Plan Access Control', label: 'Plan Access Control', icon: Sliders },
+    { tab: 'Subscription History', label: 'Subscription History', icon: History },
+    { tab: 'Tenant Databases', label: 'Tenant Databases', icon: Database },
+    { tab: 'Module Management', label: 'Module Management', icon: Layers },
+  ] as const), []);
 
   const [moduleAccessConfig, setModuleAccessConfig] = useState<RoleModuleAccessConfig>(() => ({
     ...DEFAULT_ROLE_MODULE_ACCESS,
   }));
-  const [activeSettingsTab, setActiveSettingsTab] = useState<string>('General');
+  const [activeSettingsTab, setActiveSettingsTab] = useState<string>(() =>
+    user?.role === 'developer' ? 'Developer Dashboard' : 'General'
+  );
 
   // Developer Mode state (disabled by default, session-validated via backend)
   const [isDeveloperMode, setIsDeveloperMode] = useState<boolean>(() => {
@@ -1455,12 +1515,33 @@ export function App() {
     };
   }, []);
 
-  // Strict guard: If Developer Mode is OFF, ensure Module Management or Payment Integrations tabs are never active
+  // Strict guard: enforce Developer role workspace vs Client store settings isolation
   useEffect(() => {
-    if (!isDeveloperMode && (activeSettingsTab === 'Module Management' || activeSettingsTab === 'Payment Integrations')) {
-      setActiveSettingsTab('General');
+    const devOnlyTabs = new Set([
+      'Developer Dashboard',
+      'New Customers',
+      'Trial Customers',
+      'Active Customers',
+      'Plan Management',
+      'Plan Access Control',
+      'Subscription History',
+      'Tenant Databases',
+    ]);
+    if (isDeveloperUser) {
+      if (activeTab !== 'settings') {
+        setActiveTab('settings');
+      }
+      if (activeSettingsTab === 'General' || activeSettingsTab === 'Payment Integrations' || activeSettingsTab === 'My Subscription') {
+        setActiveSettingsTab('Developer Dashboard');
+      }
+    } else {
+      if (devOnlyTabs.has(activeSettingsTab)) {
+        setActiveSettingsTab('General');
+      } else if (!isDeveloperMode && (activeSettingsTab === 'Module Management' || activeSettingsTab === 'Payment Integrations')) {
+        setActiveSettingsTab('General');
+      }
     }
-  }, [isDeveloperMode, activeSettingsTab]);
+  }, [isDeveloperUser, isDeveloperMode, activeSettingsTab, activeTab]);
 
   const currentUserRoleKey = useMemo<'owner' | 'manager' | 'cashier'>(() => {
     const r = String(user?.role || '').toLowerCase();
@@ -1468,6 +1549,118 @@ export function App() {
     if (r === 'manager' || r === 'store_manager') return 'manager';
     return 'cashier';
   }, [user?.role]);
+
+  const [customerSubscription, setCustomerSubscription] = useState<CustomerSubscription | null>(null);
+  const [lockedTooltip, setLockedTooltip] = useState<{ top: number; left: number } | null>(null);
+  const [subscriptionNowMs, setSubscriptionNowMs] = useState(() => Date.now());
+  const [showTrialEndingModal, setShowTrialEndingModal] = useState(false);
+
+  const loadMySubscription = useCallback(() => {
+    if (!user || user.role === 'developer' || !getToken()) return;
+    fetchMySubscription()
+      .then((res) => {
+        if (res?.subscription) setCustomerSubscription(res.subscription);
+      })
+      .catch(() => {
+        // Silent fallback when tenant has no subscription record (legacy mode)
+      });
+  }, [user]);
+
+  useEffect(() => {
+    loadMySubscription();
+    const onSubUpdated = () => loadMySubscription();
+    window.addEventListener('subscription_updated', onSubUpdated);
+    return () => window.removeEventListener('subscription_updated', onSubUpdated);
+  }, [loadMySubscription]);
+
+  const trialCountdown = useMemo(() => {
+    if (!customerSubscription?.expiryDate) return null;
+    return formatTrialCountdown(customerSubscription.expiryDate, subscriptionNowMs);
+  }, [customerSubscription?.expiryDate, subscriptionNowMs]);
+
+  const isTrialEndedForClient = Boolean(
+    user &&
+      !isDeveloperUser &&
+      customerSubscription &&
+      !customerSubscription.isAccessGranted &&
+      (customerSubscription.isExpired || trialCountdown?.isExpired || customerSubscription.status === 'expired') &&
+      (customerSubscription.paymentStatus === 'trial' || customerSubscription.status === 'expired')
+  );
+
+  const isTrialExpiringSoonForClient = Boolean(
+    user &&
+      !isDeveloperUser &&
+      customerSubscription &&
+      customerSubscription.isAccessGranted &&
+      customerSubscription.status === 'trial' &&
+      !customerSubscription.isExpired &&
+      trialCountdown &&
+      !trialCountdown.isExpired &&
+      trialCountdown.isWithinTwoDays
+  );
+
+  // Live ticker while client has an expiry timestamp; auto-syncs with backend the moment trial crosses expiry
+  useEffect(() => {
+    if (!user || isDeveloperUser || !customerSubscription?.expiryDate) return;
+    const expMs = new Date(customerSubscription.expiryDate).getTime();
+    if (Number.isNaN(expMs)) return;
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setSubscriptionNowMs(now);
+      if (now >= expMs && customerSubscription.status === 'trial' && !customerSubscription.isExpired) {
+        loadMySubscription();
+      }
+    }, 30_000);
+
+    return () => window.clearInterval(timer);
+  }, [user, isDeveloperUser, customerSubscription?.expiryDate, customerSubscription?.status, customerSubscription?.isExpired, loadMySubscription]);
+
+  // Automatically open popup modal once per session when trial has <= 2 days remaining
+  useEffect(() => {
+    if (!isTrialExpiringSoonForClient || !user || !customerSubscription?.expiryDate) {
+      setShowTrialEndingModal(false);
+      return;
+    }
+    const dismissKey = `${user.id}:${customerSubscription.expiryDate}`;
+    try {
+      if (sessionStorage.getItem('trial_ending_popup_dismissed') === dismissKey) return;
+    } catch { }
+    setShowTrialEndingModal(true);
+  }, [isTrialExpiringSoonForClient, user, customerSubscription?.expiryDate]);
+
+  const dismissTrialEndingModal = useCallback(() => {
+    setShowTrialEndingModal(false);
+    if (user && customerSubscription?.expiryDate) {
+      const dismissKey = `${user.id}:${customerSubscription.expiryDate}`;
+      try {
+        sessionStorage.setItem('trial_ending_popup_dismissed', dismissKey);
+      } catch { }
+    }
+  }, [user, customerSubscription?.expiryDate]);
+
+  const isPlanFeatureUnlocked = useCallback(
+    (featureKey: string): boolean => {
+      if (isDeveloperUser) return true;
+      if (!customerSubscription || !customerSubscription.effectiveFeatures) return true;
+      if (typeof customerSubscription.effectiveFeatures[featureKey] === 'boolean') {
+        return customerSubscription.effectiveFeatures[featureKey];
+      }
+      return true;
+    },
+    [isDeveloperUser, customerSubscription]
+  );
+
+  const lockedHoverProps = (unlocked: boolean) =>
+    unlocked
+      ? {}
+      : {
+          onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            setLockedTooltip({ top: rect.top + rect.height / 2, left: rect.right + 10 });
+          },
+          onMouseLeave: () => setLockedTooltip(null),
+        };
 
   const isModuleVisible = useCallback(
     (moduleKey: string) => {
@@ -1478,7 +1671,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    if (user) {
+    if (user && user.role !== 'developer') {
       fetchModuleAccess()
         .then((res) => {
           if (active && res?.access) {
@@ -1723,6 +1916,26 @@ export function App() {
       ) || null
     );
   }, [isSuperAdminUser, selectedBranchScope, branches, user]);
+
+  // When Multi-Branch Access is disabled on the plan, ensure owner cannot remain on 'all' consolidated scope
+  useEffect(() => {
+    if (
+      isSuperAdminUser &&
+      !isDeveloperUser &&
+      customerSubscription &&
+      !isPlanFeatureUnlocked('multi_branch') &&
+      (!selectedBranchScope || selectedBranchScope.toLowerCase() === 'all') &&
+      branches.length > 0
+    ) {
+      const mainBr = branches.find((b) => String(b.code || '').toUpperCase() === 'MAIN') || branches[0];
+      const nextCode = mainBr.code || mainBr.id;
+      setSelectedBranchScope(nextCode);
+      try {
+        localStorage.setItem('sa_selected_branch', nextCode);
+        localStorage.setItem('selected_branch', nextCode);
+      } catch { }
+    }
+  }, [isSuperAdminUser, isDeveloperUser, customerSubscription, isPlanFeatureUnlocked, selectedBranchScope, branches]);
 
   const currentBranchName = activeBranch
     ? activeBranch.name
@@ -2445,6 +2658,7 @@ export function App() {
   const [showItemModal, setShowItemModal] = useState(false);
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   const [bulkImportInitialRows, setBulkImportInitialRows] = useState<string[][] | null>(null);
+  const [bulkImportInitialSupplierMeta, setBulkImportInitialSupplierMeta] = useState<{ supplierName?: string; invoiceNumber?: string } | null>(null);
   const [showSupplierInvoiceConverter, setShowSupplierInvoiceConverter] = useState(false);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
   const [deletingItem, setDeletingItem] = useState<Item | null>(null);
@@ -2686,6 +2900,7 @@ export function App() {
   const [purchaseSearch, setPurchaseSearch] = useState('');
   const [purchaseStatusFilter, setPurchaseStatusFilter] = useState<'ALL' | 'unpaid' | 'partial' | 'paid' | 'voided'>('ALL');
   const [showPurchaseModal, setShowPurchaseModal] = useState(false);
+  const [showPurchaseOcrModal, setShowPurchaseOcrModal] = useState(false);
   const [selectedPurchaseDetails, setSelectedPurchaseDetails] = useState<Purchase | null>(null);
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
@@ -2962,6 +3177,37 @@ export function App() {
     }, duration);
   }, [dismissToast]);
 
+  const openUpgradePlan = useCallback(
+    (featureLabel?: string) => {
+      setLockedTooltip(null);
+      setActiveTab('settings');
+      setActiveSettingsTab('My Subscription');
+      if (featureLabel) {
+        showToast(`${featureLabel} requires a plan upgrade or Developer access override.`, 'info');
+      }
+    },
+    [showToast]
+  );
+
+  const unlimitedProductsUnlocked = isPlanFeatureUnlocked('unlimited_products');
+  const maxProductsLimit = customerSubscription?.effectiveLimits?.maxProducts ?? 999999;
+  const activeProductCount = items.filter((i) => i.active !== false).length;
+  const isProductLimitReached = Boolean(
+    !isDeveloperUser &&
+      customerSubscription &&
+      !unlimitedProductsUnlocked &&
+      maxProductsLimit < 999999 &&
+      activeProductCount >= maxProductsLimit
+  );
+
+  const promptProductLimitUpgrade = useCallback(() => {
+    showToast(
+      `Product DB limit reached (${activeProductCount}/${maxProductsLimit}). Upgrade Plan for Unlimited Products DB.`,
+      'error'
+    );
+    openUpgradePlan('Unlimited Products DB');
+  }, [activeProductCount, maxProductsLimit, openUpgradePlan, showToast]);
+
   // Developer Mode Inactivity Auto-Lock (15 minutes of inactivity)
   useEffect(() => {
     if (!isDeveloperMode) return;
@@ -3125,8 +3371,10 @@ export function App() {
       } else if (!hash) {
         if (hasAuth) {
           setView('dashboard');
+        } else if (isFirstTimeDesktopSetup()) {
+          setView('register');
         } else {
-          setView('login');
+          setView('landing');
         }
       }
     };
@@ -3148,17 +3396,23 @@ export function App() {
         setLoading(false);
         if (currentHash === 'register') {
           setView('register');
+        } else if (currentHash === 'login' || currentHash === 'cashier-login' || currentHash.startsWith('login')) {
+          setView('login');
         } else if (currentHash === 'landing') {
           setView('landing');
+        } else if (isFirstTimeDesktopSetup()) {
+          setView('register');
+          try { window.location.hash = 'register'; } catch { }
         } else {
-          setView('login');
+          setView('landing');
         }
         return;
       }
       try {
-        const res = await api<{ user: User; shop: Shop }>('/api/auth/me');
+        const res = await api<{ user: User; shop: Shop; subscription?: CustomerSubscription | null }>('/api/auth/me');
         setUser(res.user);
         setShop(res.shop);
+        if (res.subscription) setCustomerSubscription(res.subscription);
         persistAuthUserShop(res.user, res.shop);
         try {
           sessionStorage.setItem('app_entered', 'true');
@@ -3242,7 +3496,7 @@ export function App() {
           persistAuthUserShop(null, null);
           setUser(null);
           setShop(null);
-          setView('login');
+          setView(isFirstTimeDesktopSetup() ? 'register' : 'login');
         } else {
           const storedUser = localStorage.getItem('user') || sessionStorage.getItem('user');
           if (storedUser) {
@@ -3250,7 +3504,7 @@ export function App() {
           } else {
             clearToken();
             persistAuthUserShop(null, null);
-            setView('login');
+            setView(isFirstTimeDesktopSetup() ? 'register' : 'login');
           }
         }
       } finally {
@@ -4174,13 +4428,15 @@ export function App() {
     try {
       const isDemo = tenantId.startsWith('t_demo_');
       const endpoint = isDemo ? '/api/auth/demo-switch' : '/api/auth/my-business-switch';
-      const res = await api<{ token: string; user: User; shop: Shop }>(endpoint, {
+      const res = await api<{ token: string; user: User; shop: Shop; subscription?: CustomerSubscription | null }>(endpoint, {
         method: 'POST',
         body: JSON.stringify({ tenantId }),
       });
       setToken(res.token);
       setUser(res.user);
       setShop(res.shop);
+      if (res.subscription) setCustomerSubscription(res.subscription);
+      markDesktopAccountOnboarded();
       persistAuthUserShop(res.user, res.shop);
       const isUserSuperAdmin = res.user.role === 'owner' || String(res.user.role).toUpperCase() === 'SUPER_ADMIN';
       if (!isUserSuperAdmin) {
@@ -4216,13 +4472,15 @@ export function App() {
     e.preventDefault();
     setAuthError('');
     try {
-      const res = await api<{ token: string; user: User; shop: Shop }>('/api/auth/login', {
+      const res = await api<{ token: string; user: User; shop: Shop; subscription?: CustomerSubscription | null }>('/api/auth/login', {
         method: 'POST',
         body: JSON.stringify({ email, password }),
       });
       setToken(res.token);
       setUser(res.user);
       setShop(res.shop);
+      if (res.subscription) setCustomerSubscription(res.subscription);
+      markDesktopAccountOnboarded();
       persistAuthUserShop(res.user, res.shop);
       navigateTo('dashboard');
       if (res.user.role === 'cashier') {
@@ -4295,6 +4553,8 @@ export function App() {
     setActiveShiftNumber(null);
     setUser(null);
     setShop(null);
+    setCustomerSubscription(null);
+    setShowTrialEndingModal(false);
     navigateTo('login');
   };
 
@@ -5032,6 +5292,10 @@ export function App() {
   }, []);
 
   const startPosCamera = useCallback(async (cameraIdToUse?: string) => {
+    if (!isPlanFeatureUnlocked('camera_scanner')) {
+      openUpgradePlan('POS Camera Scanner');
+      return;
+    }
     if (isPosCameraStartingRef.current) return;
     isPosCameraStartingRef.current = true;
     setIsPosCameraStarting(true);
@@ -5351,7 +5615,7 @@ export function App() {
   const shopPointValMinor = shop?.loyaltyPointValueMinor ?? 10;
   const shopMinRedeem = shop?.loyaltyMinPointsRedeem ?? 10;
   const shopPointsPer100 = shop?.loyaltyPointsPer100 ?? 10;
-  const shopLoyaltyActive = shop?.loyaltyEnabled !== false;
+  const shopLoyaltyActive = (shop?.loyaltyEnabled !== false) && isPlanFeatureUnlocked('loyalty');
 
   const potentialDiscountMinor = (selectedPartyPoints >= shopMinRedeem && shopLoyaltyActive)
     ? Math.min(maxPointsDiscountMinor, selectedPartyPoints * shopPointValMinor)
@@ -7802,6 +8066,10 @@ export function App() {
   };
 
   const openAddItemModal = () => {
+    if (isProductLimitReached) {
+      promptProductLimitUpgrade();
+      return;
+    }
     setEditingItem(null);
     setItemFormName('');
     setItemFormSku('');
@@ -8036,7 +8304,14 @@ export function App() {
       loadItems();
       loadCategories();
     } catch (err: any) {
-      alert(err.message || 'Failed to save item');
+      const msg = String(err?.message || 'Failed to save item');
+      if (err?.code === 'PLAN_LIMIT_REACHED' || msg.toLowerCase().includes('limit reached')) {
+        setShowItemModal(false);
+        showToast(msg, 'error');
+        openUpgradePlan('Unlimited Products DB');
+      } else {
+        alert(msg);
+      }
     }
   };
 
@@ -9193,22 +9468,6 @@ export function App() {
     );
   }
 
-  // View rendering based on active view state
-  // Screen 1: Public Landing Page
-  if (view === 'landing') {
-    return (
-      <LandingPage
-        user={user}
-        onNavigateDashboard={() => navigateTo('dashboard')}
-        onLogout={handleLogout}
-        onNavigateLogin={() => navigateTo('login')}
-        onNavigateRegister={(businessType) => {
-          if (businessType) setRegSelectedBusinessType(businessType);
-          navigateTo('register');
-        }}
-      />
-    );
-  }
 
   // Screen: Login Page
   if (view === 'login') {
@@ -9217,17 +9476,24 @@ export function App() {
         onSuccess={(data) => {
           setUser(data.user);
           setShop(data.shop);
+          markDesktopAccountOnboarded();
           persistAuthUserShop(data.user, data.shop);
           try {
             sessionStorage.setItem('app_entered', 'true');
             localStorage.setItem('app_entered', 'true');
           } catch { }
           loadDemoBusinesses();
-          if (data.user.role === 'cashier') {
+          if (data.user.role === 'developer') {
+            setActiveTab('settings');
+            setActiveSettingsTab('Developer Dashboard');
+            navigateTo('dashboard');
+          } else if (data.user.role === 'cashier') {
             setActiveTab('pos');
             setShowCounterModal(true);
+            navigateTo('dashboard');
+          } else {
+            navigateTo('dashboard');
           }
-          navigateTo('dashboard');
           showToast(`Welcome back, ${data.user.name}!`);
         }}
         onRequirePasswordChange={(params) => {
@@ -9251,6 +9517,7 @@ export function App() {
         onSuccess={(data) => {
           if (data.user) setUser(data.user);
           if (data.shop) setShop(data.shop);
+          markDesktopAccountOnboarded();
           setChangePasswordData(null);
           showToast('Password updated');
           loadDemoBusinesses();
@@ -9293,6 +9560,8 @@ export function App() {
         onSuccess={(data) => {
           setUser(data.user);
           setShop(data.shop);
+          if (data.subscription) setCustomerSubscription(data.subscription);
+          markDesktopAccountOnboarded();
           persistAuthUserShop(data.user, data.shop);
           try {
             sessionStorage.setItem('app_entered', 'true');
@@ -9352,24 +9621,31 @@ export function App() {
     );
   }
 
-  // If user is not logged in and not on another screen, fallback directly to Login Page
+  // If user is not logged in and not on another screen, fallback directly to Login Page (or Register on 1st desktop launch)
   if (!user) {
     return (
       <LoginPage
         onSuccess={(data) => {
           setUser(data.user);
           setShop(data.shop);
+          markDesktopAccountOnboarded();
           persistAuthUserShop(data.user, data.shop);
           try {
             sessionStorage.setItem('app_entered', 'true');
             localStorage.setItem('app_entered', 'true');
           } catch { }
           loadDemoBusinesses();
-          if (data.user.role === 'cashier') {
+          if (data.user.role === 'developer') {
+            setActiveTab('settings');
+            setActiveSettingsTab('Developer Dashboard');
+            navigateTo('dashboard');
+          } else if (data.user.role === 'cashier') {
             setActiveTab('pos');
             setShowCounterModal(true);
+            navigateTo('dashboard');
+          } else {
+            navigateTo('dashboard');
           }
-          navigateTo('dashboard');
           showToast(`Welcome back, ${data.user.name}!`);
         }}
         onRequirePasswordChange={(params) => {
@@ -9578,6 +9854,15 @@ export function App() {
         )}
 
         {/* Left Sidebar Navigation */}
+        {lockedTooltip && (
+          <div
+            className="locked-plan-floating-tooltip"
+            style={{ top: `${lockedTooltip.top}px`, left: `${lockedTooltip.left}px` }}
+            role="tooltip"
+          >
+            Upgrade Plan
+          </div>
+        )}
         <aside
           className={`app-sidebar ${isSidebarCollapsed && !isMobileSidebarOpen ? 'icon-only' : ''} ${isMobileSidebarOpen ? 'mobile-open' : ''}`}
         >
@@ -9616,11 +9901,11 @@ export function App() {
                   )}
                 </div>
                 <div className="sidebar-brand-text">
-                  <span className="sidebar-brand-title" title={shop?.name || 'Adaptive Billing'}>
-                    {shop?.name || 'Adaptive Billing'}
+                  <span className="sidebar-brand-title" title={isDeveloperUser ? 'Developer Portal' : (shop?.name || 'Adaptive Billing')}>
+                    {isDeveloperUser ? 'Developer Portal' : (shop?.name || 'Adaptive Billing')}
                   </span>
                   <span className="sidebar-brand-subtitle">
-                    {shop?.businessType ? getBusinessLabel(shop.businessType) : 'Cloud POS & GST'}
+                    {isDeveloperUser ? 'A2Z Billing SaaS' : (shop?.businessType ? getBusinessLabel(shop.businessType) : 'Cloud POS & GST')}
                   </span>
                 </div>
               </div>
@@ -9665,52 +9950,106 @@ export function App() {
 
             {/* Navigation Links - Strictly Tailored per Role */}
             <nav className="sidebar-nav">
+              {isDeveloperUser ? (
+                <>
+                  {DEV_NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const isActive = activeTab === 'settings' && activeSettingsTab === item.tab;
+                    return (
+                      <button
+                        key={item.tab}
+                        type="button"
+                        className={`sidebar-nav-item ${isActive ? 'active' : ''}`}
+                        onClick={() => {
+                          setActiveTab('settings');
+                          setActiveSettingsTab(item.tab);
+                          setIsMobileSidebarOpen(false);
+                        }}
+                        title={item.label}
+                      >
+                        <span className="nav-icon">
+                          <Icon size={20} strokeWidth={2.2} />
+                        </span>
+                        <span className="nav-text">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </>
+              ) : (
+                <>
               {/* 1. Dashboard Tab - Strictly hidden for Cashier */}
-              {user.role !== 'cashier' && isModuleVisible('dashboard') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'dashboard' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('dashboard')}
-                  title={user.role === 'owner' ? 'Dashboard' : 'Branch Dashboard'}
-                >
-                  <span className="nav-icon">
-                    <LayoutDashboard size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">
-                    {user.role === 'owner' ? 'Dashboard' : 'Branch Dashboard'}
-                  </span>
-                </button>
-              )}
+              {user.role !== 'cashier' && isModuleVisible('dashboard') && (() => {
+                const unlocked = isPlanFeatureUnlocked('dashboard');
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'dashboard' ? 'active' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('dashboard') : openUpgradePlan('Executive Dashboard'))}
+                    title={unlocked ? (user.role === 'owner' ? 'Dashboard' : 'Branch Dashboard') : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <LayoutDashboard size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">
+                      {user.role === 'owner' ? 'Dashboard' : 'Branch Dashboard'}
+                    </span>
+                    {!unlocked && (
+                      <span className="nav-right-slot">
+                        <Crown size={15} className="nav-plan-crown" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
 
               {/* 2. POS Counter - Available to Cashier, Store Manager, and Super Admin */}
-              {(user.role === 'cashier' || isModuleVisible('pos')) && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'pos' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('pos')}
-                  title="POS Counter (F1)"
-                >
-                  <span className="nav-icon">
-                    <ShoppingCart size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">POS Counter</span>
-                </button>
-              )}
+              {(user.role === 'cashier' || isModuleVisible('pos')) && (() => {
+                const unlocked = isPlanFeatureUnlocked('pos');
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'pos' ? 'active' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('pos') : openUpgradePlan('POS Counter & Retail Billing'))}
+                    title={unlocked ? 'POS Counter (F1)' : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <ShoppingCart size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">POS Counter</span>
+                    {!unlocked && (
+                      <span className="nav-right-slot">
+                        <Crown size={15} className="nav-plan-crown" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
 
               {/* 2b. Wholesale Billing (Traditional A4 Tax Invoices) - STRICTLY ADMIN ONLY */}
-              {user?.role !== 'cashier' && isModuleVisible('wholesale') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'wholesale' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('wholesale')}
-                  title="Wholesale Billing (B2B Tax Invoices)"
-                >
-                  <span className="nav-icon">
-                    <Warehouse size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Wholesale Billing</span>
-                </button>
-              )}
+              {user?.role !== 'cashier' && isModuleVisible('wholesale') && (() => {
+                const unlocked = isPlanFeatureUnlocked('wholesale');
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'wholesale' ? 'active' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('wholesale') : openUpgradePlan('Wholesale Billing'))}
+                    title={unlocked ? 'Wholesale Billing (B2B Tax Invoices)' : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <Warehouse size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Wholesale Billing</span>
+                    {!unlocked && (
+                      <span className="nav-right-slot">
+                        <Crown size={15} className="nav-plan-crown" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
 
               {/* 3. Cashier Shifts: ONLY for Cashier */}
               {user?.role === 'cashier' && (
@@ -9762,22 +10101,30 @@ export function App() {
                   </span>
                 </button>
               )}
-              {user.role !== 'cashier' && isModuleVisible('items') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'items' ? 'active' : ''} ${items.length > 0 ? 'has-badge' : ''}`}
-                  onClick={() => setActiveTab('items')}
-                  title={`Products (${items.length} items)`}
-                >
-                  <span className="nav-icon">
-                    <Package size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Products</span>
-                  <span className="nav-right-slot">
-                    <span className="nav-count-badge">{items.length}</span>
-                  </span>
-                </button>
-              )}
+              {user.role !== 'cashier' && isModuleVisible('items') && (() => {
+                const unlocked = isPlanFeatureUnlocked('items');
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'items' ? 'active' : ''} ${items.length > 0 && unlocked ? 'has-badge' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('items') : openUpgradePlan('Products & Categories'))}
+                    title={unlocked ? `Products (${items.length} items)` : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <Package size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Products</span>
+                    <span className="nav-right-slot">
+                      {!unlocked ? (
+                        <Crown size={15} className="nav-plan-crown" />
+                      ) : (
+                        <span className="nav-count-badge">{items.length}</span>
+                      )}
+                    </span>
+                  </button>
+                );
+              })()}
 
               {/* 4b. Categories: Dedicated Module */}
               {user.role !== 'cashier' && isModuleVisible('categories') && (
@@ -9798,44 +10145,55 @@ export function App() {
               )}
 
               {/* 5. Inventory Hub with Submenu: Only for Store Manager and Super Admin */}
-              {user.role !== 'cashier' && isModuleVisible('inventory') && (
+              {user.role !== 'cashier' && isModuleVisible('inventory') && (() => {
+                const invUnlocked = isPlanFeatureUnlocked('inventory');
+                const transferUnlocked = isPlanFeatureUnlocked('stock_transfer');
+                const reportsUnlocked = isPlanFeatureUnlocked('stock_reports');
+                return (
                 <>
                   <button
                     type="button"
-                    className={`sidebar-nav-item ${isInventoryTabActive ? 'has-active-child' : ''} ${isInventoryOpen && !isInventoryTabActive ? 'open-highlight' : ''}`}
+                    className={`sidebar-nav-item ${isInventoryTabActive ? 'has-active-child' : ''} ${isInventoryOpen && !isInventoryTabActive ? 'open-highlight' : ''} ${!invUnlocked ? 'locked-plan' : ''}`}
                     onClick={() => {
+                      if (!invUnlocked) {
+                        openUpgradePlan('Inventory Hub & Stock Adjustments');
+                        return;
+                      }
                       if (isSidebarCollapsed) {
                         setIsSidebarCollapsed(false);
                       }
                       handleInventoryClick();
                     }}
                     aria-expanded={isInventoryOpen}
-                    title="Inventory Hub & Stock Operations"
+                    title={invUnlocked ? 'Inventory Hub & Stock Operations' : 'Upgrade Plan'}
+                    {...lockedHoverProps(invUnlocked)}
                   >
                     <span className="nav-icon">
                       <Layers size={20} strokeWidth={2.2} />
                     </span>
                     <span className="nav-text">Inventory Hub</span>
                     <span className="nav-right-slot">
-
-                      <span className={`sidebar-chevron ${isInventoryOpen ? 'open' : ''}`} aria-hidden="true">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="6 9 12 15 18 9" />
-                        </svg>
-                      </span>
+                      {!invUnlocked ? (
+                        <Crown size={15} className="nav-plan-crown" />
+                      ) : (
+                        <span className={`sidebar-chevron ${isInventoryOpen ? 'open' : ''}`} aria-hidden="true">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </span>
+                      )}
                     </span>
                   </button>
 
-                  {!isSidebarCollapsed && isInventoryOpen && (
+                  {invUnlocked && !isSidebarCollapsed && isInventoryOpen && (
                     <div className="sidebar-sub-items">
                       {isModuleVisible('inventory.transfers') && (
                         <button
                           type="button"
-                          className={`sidebar-nav-item ${activeTab === 'stock-transfer' ? 'active' : ''}`}
-                          onClick={() => {
-                            setActiveTab('stock-transfer');
-                          }}
-                          title="Stock Transfer"
+                          className={`sidebar-nav-item ${activeTab === 'stock-transfer' ? 'active' : ''} ${!transferUnlocked ? 'locked-plan' : ''}`}
+                          onClick={() => (transferUnlocked ? setActiveTab('stock-transfer') : openUpgradePlan('Stock Transfer'))}
+                          title={transferUnlocked ? 'Stock Transfer' : 'Upgrade Plan'}
+                          {...lockedHoverProps(transferUnlocked)}
                         >
                           <span className="nav-icon">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -9846,6 +10204,11 @@ export function App() {
                             </svg>
                           </span>
                           <span className="nav-text">Stock Transfer</span>
+                          {!transferUnlocked && (
+                            <span className="nav-right-slot">
+                              <Crown size={14} className="nav-plan-crown" />
+                            </span>
+                          )}
                         </button>
                       )}
                       {isModuleVisible('inventory.adjustment') && (
@@ -9876,11 +10239,10 @@ export function App() {
                       {isModuleVisible('inventory.reports') && (
                         <button
                           type="button"
-                          className={`sidebar-nav-item ${activeTab === 'product-movement' ? 'active' : ''}`}
-                          onClick={() => {
-                            setActiveTab('product-movement');
-                          }}
-                          title="Stock Report"
+                          className={`sidebar-nav-item ${activeTab === 'product-movement' ? 'active' : ''} ${!reportsUnlocked ? 'locked-plan' : ''}`}
+                          onClick={() => (reportsUnlocked ? setActiveTab('product-movement') : openUpgradePlan('Stock Report & Movement Insights'))}
+                          title={reportsUnlocked ? 'Stock Report' : 'Upgrade Plan'}
+                          {...lockedHoverProps(reportsUnlocked)}
                         >
                           <span className="nav-icon">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -9889,42 +10251,66 @@ export function App() {
                             </svg>
                           </span>
                           <span className="nav-text">Stock Report</span>
+                          {!reportsUnlocked && (
+                            <span className="nav-right-slot">
+                              <Crown size={14} className="nav-plan-crown" />
+                            </span>
+                          )}
                         </button>
                       )}
                     </div>
                   )}
                 </>
-              )}
+                );
+              })()}
 
               {/* Sales Analysis: For Store Manager and Super Admin */}
-              {user.role !== 'cashier' && isModuleVisible('sales-analysis') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'sales-analysis' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('sales-analysis')}
-                  title="Sales Analysis"
-                >
-                  <span className="nav-icon">
-                    <BarChart2 size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Sales Analysis</span>
-                </button>
-              )}
+              {user.role !== 'cashier' && isModuleVisible('sales-analysis') && (() => {
+                const unlocked = isPlanFeatureUnlocked('sales_analysis');
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'sales-analysis' ? 'active' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('sales-analysis') : openUpgradePlan('Sales Analysis & Analytics'))}
+                    title={unlocked ? 'Sales Analysis' : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <BarChart2 size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Sales Analysis</span>
+                    {!unlocked && (
+                      <span className="nav-right-slot">
+                        <Crown size={15} className="nav-plan-crown" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
 
               {/* Discounts & Promotions: For Store Manager and Super Admin */}
-              {user.role !== 'cashier' && isModuleVisible('promotions') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'promotions' ? 'active' : ''}`}
-                  onClick={() => setActiveTab('promotions')}
-                  title="Discounts & Promotions"
-                >
-                  <span className="nav-icon">
-                    <Percent size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Discounts &amp; Offers</span>
-                </button>
-              )}
+              {user.role !== 'cashier' && isModuleVisible('promotions') && (() => {
+                const unlocked = isPlanFeatureUnlocked('promotions');
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'promotions' ? 'active' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('promotions') : openUpgradePlan('Discounts & Offers'))}
+                    title={unlocked ? 'Discounts & Promotions' : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <Percent size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Discounts &amp; Offers</span>
+                    {!unlocked && (
+                      <span className="nav-right-slot">
+                        <Crown size={15} className="nav-plan-crown" />
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
 
               {/* Cashier Recent Bills & Day Closing */}
               {user?.role === 'cashier' && (
@@ -9956,69 +10342,94 @@ export function App() {
               )}
 
               {/* 7. Customers: Only for Store Manager and Super Admin */}
-              {user.role !== 'cashier' && isModuleVisible('customers') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'customers' ? 'active' : ''} ${parties.filter((p) => (p.type === 'customer' || !p.type) && p.customerType !== 'wholesale').length > 0 ? 'has-badge' : ''}`}
-                  onClick={() => setActiveTab('customers')}
-                  title={`Customers (${parties.filter((p) => (p.type === 'customer' || !p.type) && p.customerType !== 'wholesale').length})`}
-                >
-                  <span className="nav-icon">
-                    <Users size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Customers</span>
-                  <span className="nav-right-slot">
-                    <span className="nav-count-badge">{parties.filter((p) => (p.type === 'customer' || !p.type) && p.customerType !== 'wholesale').length}</span>
-                  </span>
-                </button>
-              )}
+              {user.role !== 'cashier' && isModuleVisible('customers') && (() => {
+                const unlocked = isPlanFeatureUnlocked('customers');
+                const custCount = parties.filter((p) => (p.type === 'customer' || !p.type) && p.customerType !== 'wholesale').length;
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'customers' ? 'active' : ''} ${custCount > 0 && unlocked ? 'has-badge' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('customers') : openUpgradePlan('Customer Management'))}
+                    title={unlocked ? `Customers (${custCount})` : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <Users size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Customers</span>
+                    <span className="nav-right-slot">
+                      {!unlocked ? <Crown size={15} className="nav-plan-crown" /> : <span className="nav-count-badge">{custCount}</span>}
+                    </span>
+                  </button>
+                );
+              })()}
 
               {/* 8. Suppliers: Only for Store Manager and Super Admin */}
-              {user.role !== 'cashier' && isModuleVisible('suppliers') && (
-                <button
-                  type="button"
-                  className={`sidebar-nav-item ${activeTab === 'suppliers' ? 'active' : ''} ${parties.filter((p) => p.type === 'supplier').length > 0 ? 'has-badge' : ''}`}
-                  onClick={() => setActiveTab('suppliers')}
-                  title={`Suppliers (${parties.filter((p) => p.type === 'supplier').length})`}
-                >
-                  <span className="nav-icon">
-                    <Truck size={20} strokeWidth={2.2} />
-                  </span>
-                  <span className="nav-text">Suppliers</span>
-                  <span className="nav-right-slot">
-                    <span className="nav-count-badge">{parties.filter((p) => p.type === 'supplier').length}</span>
-                  </span>
-                </button>
-              )}
+              {user.role !== 'cashier' && isModuleVisible('suppliers') && (() => {
+                const unlocked = isPlanFeatureUnlocked('suppliers');
+                const supCount = parties.filter((p) => p.type === 'supplier').length;
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-nav-item ${activeTab === 'suppliers' ? 'active' : ''} ${supCount > 0 && unlocked ? 'has-badge' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                    onClick={() => (unlocked ? setActiveTab('suppliers') : openUpgradePlan('Supplier Management'))}
+                    title={unlocked ? `Suppliers (${supCount})` : 'Upgrade Plan'}
+                    {...lockedHoverProps(unlocked)}
+                  >
+                    <span className="nav-icon">
+                      <Truck size={20} strokeWidth={2.2} />
+                    </span>
+                    <span className="nav-text">Suppliers</span>
+                    <span className="nav-right-slot">
+                      {!unlocked ? <Crown size={15} className="nav-plan-crown" /> : <span className="nav-count-badge">{supCount}</span>}
+                    </span>
+                  </button>
+                );
+              })()}
 
               {/* ACCOUNTS & FINANCE - Matching upper section nav items */}
-              {user.role !== 'cashier' && isModuleVisible('accounts') && (
+              {user.role !== 'cashier' && isModuleVisible('accounts') && (() => {
+                const accUnlocked = isPlanFeatureUnlocked('accounts');
+                const purUnlocked = isPlanFeatureUnlocked('purchases');
+                const expUnlocked = isPlanFeatureUnlocked('expenses');
+                const retUnlocked = isPlanFeatureUnlocked('advanced_reports');
+                return (
                 <>
                   <button
                     type="button"
-                    className={`sidebar-nav-item ${isAccountsTabActive ? 'has-active-child' : ''} ${isAccountsOpen && !isAccountsTabActive ? 'open-highlight' : ''}`}
+                    className={`sidebar-nav-item ${isAccountsTabActive ? 'has-active-child' : ''} ${isAccountsOpen && !isAccountsTabActive ? 'open-highlight' : ''} ${!accUnlocked ? 'locked-plan' : ''}`}
                     onClick={() => {
+                      if (!accUnlocked) {
+                        openUpgradePlan('Accounts & Finance');
+                        return;
+                      }
                       if (isSidebarCollapsed) {
                         setIsSidebarCollapsed(false);
                       }
                       setIsAccountsOpen((prev) => !prev);
                     }}
                     aria-expanded={isAccountsOpen}
+                    title={accUnlocked ? 'Accounts & Finance' : 'Upgrade Plan'}
+                    {...lockedHoverProps(accUnlocked)}
                   >
                     <span className="nav-icon">
                       <Briefcase size={20} strokeWidth={2.2} />
                     </span>
                     <span className="nav-text">Accounts</span>
                     <span className="nav-right-slot">
-                      <span className={`sidebar-chevron ${isAccountsOpen ? 'open' : ''}`} aria-hidden="true">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="6 9 12 15 18 9" />
-                        </svg>
-                      </span>
+                      {!accUnlocked ? (
+                        <Crown size={15} className="nav-plan-crown" />
+                      ) : (
+                        <span className={`sidebar-chevron ${isAccountsOpen ? 'open' : ''}`} aria-hidden="true">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </span>
+                      )}
                     </span>
                   </button>
 
-                  {!isSidebarCollapsed && isAccountsOpen && (
+                  {accUnlocked && !isSidebarCollapsed && isAccountsOpen && (
                     <div className="sidebar-sub-items">
                       {isModuleVisible('accounts.invoices') && (
                         <button
@@ -10041,11 +10452,16 @@ export function App() {
                       {can(user?.role as any, 'purchases') && isModuleVisible('accounts.purchases') && (
                         <button
                           type="button"
-                          className={`sidebar-nav-item ${activeTab === 'purchases' ? 'active' : ''}`}
+                          className={`sidebar-nav-item ${activeTab === 'purchases' ? 'active' : ''} ${!purUnlocked ? 'locked-plan' : ''}`}
                           onClick={() => {
+                            if (!purUnlocked) {
+                              openUpgradePlan('Purchase Management');
+                              return;
+                            }
                             setActiveTab('purchases');
                             loadPurchases();
                           }}
+                          {...lockedHoverProps(purUnlocked)}
                         >
                           <span className="nav-icon">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -10055,7 +10471,7 @@ export function App() {
                             </svg>
                           </span>
                           <span className="nav-text">Purchases</span>
-                          <span className="nav-count-badge">{purchases.length}</span>
+                          {!purUnlocked ? <span className="nav-right-slot"><Crown size={14} className="nav-plan-crown" /></span> : <span className="nav-count-badge">{purchases.length}</span>}
                         </button>
                       )}
 
@@ -10078,8 +10494,9 @@ export function App() {
                       {isModuleVisible('accounts.expenses') && (
                         <button
                           type="button"
-                          className={`sidebar-nav-item ${activeTab === 'expenses' ? 'active' : ''}`}
-                          onClick={() => setActiveTab('expenses')}
+                          className={`sidebar-nav-item ${activeTab === 'expenses' ? 'active' : ''} ${!expUnlocked ? 'locked-plan' : ''}`}
+                          onClick={() => (expUnlocked ? setActiveTab('expenses') : openUpgradePlan('Expense Management'))}
+                          {...lockedHoverProps(expUnlocked)}
                         >
                           <span className="nav-icon">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -10089,6 +10506,7 @@ export function App() {
                             </svg>
                           </span>
                           <span className="nav-text">Expenses</span>
+                          {!expUnlocked && <span className="nav-right-slot"><Crown size={14} className="nav-plan-crown" /></span>}
                         </button>
                       )}
 
@@ -10111,8 +10529,9 @@ export function App() {
                       {isModuleVisible('accounts.return_reports') && (
                         <button
                           type="button"
-                          className={`sidebar-nav-item ${activeTab === 'return-reports' ? 'active' : ''}`}
-                          onClick={() => setActiveTab('return-reports')}
+                          className={`sidebar-nav-item ${activeTab === 'return-reports' ? 'active' : ''} ${!retUnlocked ? 'locked-plan' : ''}`}
+                          onClick={() => (retUnlocked ? setActiveTab('return-reports') : openUpgradePlan('Advanced Reports'))}
+                          {...lockedHoverProps(retUnlocked)}
                         >
                           <span className="nav-icon">
                             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -10121,27 +10540,37 @@ export function App() {
                             </svg>
                           </span>
                           <span className="nav-text">Returns</span>
+                          {!retUnlocked && <span className="nav-right-slot"><Crown size={14} className="nav-plan-crown" /></span>}
                         </button>
                       )}
 
                     </div>
                   )}
                 </>
-              )}
+                );
+              })()}
 
               {/* GST FILING - Only visible when GST is enabled for the shop profile */}
-              {user.role !== 'cashier' && Boolean(shop?.gstEnabled) && isModuleVisible('gst') && (
+              {user.role !== 'cashier' && Boolean(shop?.gstEnabled) && isModuleVisible('gst') && (() => {
+                const gstUnlocked = isPlanFeatureUnlocked('gst_filing');
+                return (
                 <>
                   <button
                     type="button"
-                    className={`sidebar-nav-item ${isGstTabActive ? 'has-active-child' : ''} ${isGstOpen && !isGstTabActive ? 'open-highlight' : ''}`}
+                    className={`sidebar-nav-item ${isGstTabActive ? 'has-active-child' : ''} ${isGstOpen && !isGstTabActive ? 'open-highlight' : ''} ${!gstUnlocked ? 'locked-plan' : ''}`}
                     onClick={() => {
+                      if (!gstUnlocked) {
+                        openUpgradePlan('GST Filing & Compliance');
+                        return;
+                      }
                       if (isSidebarCollapsed) {
                         setIsSidebarCollapsed(false);
                       }
                       setIsGstOpen((prev) => !prev);
                     }}
                     aria-expanded={isGstOpen}
+                    title={gstUnlocked ? 'GST Filing' : 'Upgrade Plan'}
+                    {...lockedHoverProps(gstUnlocked)}
                   >
                     <span className="nav-icon">
                       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -10150,15 +10579,19 @@ export function App() {
                     </span>
                     <span className="nav-text">GST Filing</span>
                     <span className="nav-right-slot">
-                      <span className={`sidebar-chevron ${isGstOpen ? 'open' : ''}`} aria-hidden="true">
-                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="6 9 12 15 18 9" />
-                        </svg>
-                      </span>
+                      {!gstUnlocked ? (
+                        <Crown size={15} className="nav-plan-crown" />
+                      ) : (
+                        <span className={`sidebar-chevron ${isGstOpen ? 'open' : ''}`} aria-hidden="true">
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </span>
+                      )}
                     </span>
                   </button>
 
-                  {!isSidebarCollapsed && isGstOpen && (
+                  {gstUnlocked && !isSidebarCollapsed && isGstOpen && (
                     <div className="sidebar-sub-items">
                       {isModuleVisible('gst.overview') && (
                         <button
@@ -10233,6 +10666,9 @@ export function App() {
                     </div>
                   )}
                 </>
+                );
+              })()}
+                </>
               )}
 
             </nav>
@@ -10248,21 +10684,26 @@ export function App() {
                 <span className="sidebar-user-name">{user?.name || user?.email || 'User'}</span>
                 <span className="sidebar-user-role">
                   <span className="user-status-dot"></span>
-                  {user?.role === 'owner' ? 'Super Admin' : user?.role === 'manager' ? 'Store Manager' : user?.role === 'cashier' ? 'Cashier' : (user?.role || 'Staff')}
+                  {isDeveloperUser ? 'Developer' : user?.role === 'owner' ? 'Super Admin' : user?.role === 'manager' ? 'Store Manager' : user?.role === 'cashier' ? 'Cashier' : (user?.role || 'Staff')}
                 </span>
               </div>
             </div>
 
             <div className="sidebar-footer-buttons-list">
-              {(() => {
+              {!isDeveloperUser && (() => {
                 const rUpper = String(user?.role || '').toUpperCase();
                 const canAccessUm = rUpper === 'OWNER' || rUpper === 'SUPER_ADMIN' || rUpper === 'MANAGER' || rUpper === 'STORE_MANAGER';
                 if (!canAccessUm || !isModuleVisible('user-management')) return null;
+                const umUnlocked = isPlanFeatureUnlocked('user_management');
                 return (
                   <button
                     type="button"
-                    className={`sidebar-action-row-btn ${activeTab === 'user-management' ? 'active' : ''}`}
+                    className={`sidebar-action-row-btn ${activeTab === 'user-management' ? 'active' : ''} ${!umUnlocked ? 'locked-plan' : ''}`}
                     onClick={() => {
+                      if (!umUnlocked) {
+                        openUpgradePlan('User & Branch Management');
+                        return;
+                      }
                       setActiveTab('user-management');
                       try {
                         const url = new URL(window.location.href);
@@ -10270,17 +10711,19 @@ export function App() {
                         window.history.pushState({}, '', url.toString());
                       } catch { }
                     }}
-                    title="User Management"
+                    title={umUnlocked ? 'User Management' : 'Upgrade Plan'}
                     aria-label="User Management"
+                    {...lockedHoverProps(umUnlocked)}
                   >
                     <span className="action-row-icon">
                       <UserCog size={18} strokeWidth={2.2} />
                     </span>
-                    <span>User Management</span>
+                    <span style={{ flex: 1, textAlign: 'left' }}>User Management</span>
+                    {!umUnlocked && <Crown size={14} className="nav-plan-crown" />}
                   </button>
                 );
               })()}
-              {user.role !== 'cashier' && isModuleVisible('settings') && (
+              {!isDeveloperUser && user.role !== 'cashier' && isModuleVisible('settings') && (
                 <button
                   type="button"
                   className={`sidebar-action-row-btn ${activeTab === 'settings' ? 'active' : ''}`}
@@ -10341,7 +10784,72 @@ export function App() {
 
         {/* Main Body */}
         <main className={`main-content ${(isSuperAdminUser || user?.role === 'manager' || user?.role === 'store_manager' || String(user?.role || '').toLowerCase() === 'storemanager' || String(user?.role || '').toLowerCase() === 'manager') ? 'no-bottom-nav' : ''}`}>
-          {/* Top Global Bar Matching Image 2 */}
+          {/* Trial Expiry Countdown / Trial Ended Top Strip */}
+          {!isDeveloperUser && (isTrialEndedForClient || isTrialExpiringSoonForClient) && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
+                padding: '0.6rem 1rem',
+                background: isTrialEndedForClient
+                  ? 'linear-gradient(90deg, #991b1b, #b91c1c)'
+                  : 'linear-gradient(90deg, #b45309, #d97706)',
+                color: '#ffffff',
+                fontSize: '0.84rem',
+                fontWeight: 600,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Crown size={16} />
+                <span>
+                  {isTrialEndedForClient
+                    ? `Trial Ended — Your ${customerSubscription?.planCode || ''} free trial has ended. Subscribe to restore full access.`
+                    : `${trialCountdown?.headlineText} — Upgrade before expiry to keep uninterrupted access.`}
+                </span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {isTrialExpiringSoonForClient && !showTrialEndingModal && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTrialEndingModal(true)}
+                    style={{
+                      background: 'rgba(255,255,255,0.18)',
+                      color: '#ffffff',
+                      border: '1px solid rgba(255,255,255,0.35)',
+                      borderRadius: '8px',
+                      padding: '4px 10px',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Details
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openUpgradePlan()}
+                  style={{
+                    background: '#ffffff',
+                    color: isTrialEndedForClient ? '#991b1b' : '#92400e',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '4px 12px',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  Upgrade Plan
+                </button>
+              </div>
+            </div>
+          )}
+          {/* Top Global Bar Matching Image 2 (hidden in Developer Portal) */}
+          {!isDeveloperUser && (
           <div className={`top-global-bar ${hideBusinessBar ? 'no-divider' : ''} ${displayTab === 'dashboard' ? 'dashboard-top-bar' : ''}`}>
             {/* Mobile Header Menu Hamburger Toggle Button (visible on screens <= 900px, hidden for Cashier) */}
             {user?.role !== 'cashier' && (
@@ -10543,7 +11051,7 @@ export function App() {
               )}
 
 
-              {(user.role === 'owner' || String(user.role).toUpperCase() === 'SUPER_ADMIN') && branches.length > 0 && (
+              {(user.role === 'owner' || String(user.role).toUpperCase() === 'SUPER_ADMIN') && branches.length > 0 && isPlanFeatureUnlocked('multi_branch') && (
                 <BranchSelector
                   branches={branches}
                   selectedBranch={selectedBranchScope}
@@ -11249,11 +11757,12 @@ export function App() {
               </div>
             </div>
           </div>
+          )}
 
           {/* View Transition Stage (SPA Bento Transition) */}
           <div key={displayTab} className={`app-view-stage ${hideBusinessBar ? 'stage-business-bar-hidden' : ''}`}>
             {/* Tab Headers */}
-            {!hideBusinessBar && displayTab !== 'pos' && displayTab !== 'shifts' && displayTab !== 'sales-analysis' && displayTab !== 'dashboard' && displayTab !== 'stock-transfer' && displayTab !== 'wholesale' && activeTab !== 'wholesale' && displayTab !== 'user-management' && activeTab !== 'user-management' && displayTab !== 'settings' && activeTab !== 'settings' && (
+            {!isDeveloperUser && !hideBusinessBar && displayTab !== 'pos' && displayTab !== 'shifts' && displayTab !== 'sales-analysis' && displayTab !== 'dashboard' && displayTab !== 'stock-transfer' && displayTab !== 'wholesale' && activeTab !== 'wholesale' && displayTab !== 'user-management' && activeTab !== 'user-management' && displayTab !== 'settings' && activeTab !== 'settings' && (
               <header className="content-top-header">
                 <div className="content-header-left">
                   <h1 className="content-page-title">
@@ -11322,10 +11831,7 @@ export function App() {
                     setActiveTab('purchases');
                     loadPurchases();
                   }}
-                  onOpenAddProductModal={() => {
-                    setEditingItem(null);
-                    setShowItemModal(true);
-                  }}
+                  onOpenAddProductModal={openAddItemModal}
                   showToast={showToast}
                   onManageBranches={() => setActiveTab('user-management')}
                 />
@@ -12546,44 +13052,74 @@ export function App() {
                         </div>
 
                         <div className="scanner-action-row">
-                          <button
-                            type="button"
-                            className={`bento-trigger-scan-btn ${isPosCameraActive ? 'camera-active' : ''}`}
-                            onClick={isPosCameraActive ? stopPosCamera : () => startPosCamera()}
-                            title={isPosCameraActive ? 'Turn off camera stream' : 'Open live camera scanner in this card'}
-                          >
-                            {isPosCameraActive ? (
-                              <>
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                  <line x1="1" y1="1" x2="23" y2="23"></line>
-                                  <path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h4a2 2 0 0 1 2 2v9.34"></path>
-                                  <circle cx="12" cy="13" r="4"></circle>
-                                </svg>
-                                <span>Stop Camera</span>
-                              </>
-                            ) : (
-                              <>
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
-                                  <circle cx="12" cy="13" r="4"></circle>
-                                </svg>
-                                <span>Open Camera</span>
-                              </>
-                            )}
-                          </button>
+                          {isPlanFeatureUnlocked('camera_scanner') ? (
+                            <button
+                              type="button"
+                              className={`bento-trigger-scan-btn ${isPosCameraActive ? 'camera-active' : ''}`}
+                              onClick={isPosCameraActive ? stopPosCamera : () => startPosCamera()}
+                              title={isPosCameraActive ? 'Turn off camera stream' : 'Open live camera scanner in this card'}
+                            >
+                              {isPosCameraActive ? (
+                                <>
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                                    <line x1="1" y1="1" x2="23" y2="23"></line>
+                                    <path d="M21 21H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h3m3-3h6l2 3h4a2 2 0 0 1 2 2v9.34"></path>
+                                    <circle cx="12" cy="13" r="4"></circle>
+                                  </svg>
+                                  <span>Stop Camera</span>
+                                </>
+                              ) : (
+                                <>
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
+                                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                                    <circle cx="12" cy="13" r="4"></circle>
+                                  </svg>
+                                  <span>Open Camera</span>
+                                </>
+                              )}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="plan-locked-chip-dark"
+                              onClick={() => openUpgradePlan('POS Camera Scanner')}
+                              title="POS Camera Scanner requires a plan upgrade"
+                            >
+                              <Crown size={15} color="#facc15" style={{ flexShrink: 0 }} />
+                              <span className="plan-locked-stack">
+                                <span className="plan-locked-title">Open Camera</span>
+                                <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                              </span>
+                            </button>
+                          )}
 
-                          <button
-                            type="button"
-                            className={`bento-mobile-scanner-btn ${isPhoneScannerConnected ? 'connected' : ''}`}
-                            onClick={() => setShowMobileScannerModal(true)}
-                            title="Use your phone camera as a wireless barcode scanner"
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
-                              <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
-                              <line x1="12" y1="18" x2="12.01" y2="18"></line>
-                            </svg>
-                            <span>{isPhoneScannerConnected ? 'Phone Active ✓' : 'Phone as Scanner'}</span>
-                          </button>
+                          {isPlanFeatureUnlocked('phone_scanner') ? (
+                            <button
+                              type="button"
+                              className={`bento-mobile-scanner-btn ${isPhoneScannerConnected ? 'connected' : ''}`}
+                              onClick={() => setShowMobileScannerModal(true)}
+                              title="Use your phone camera as a wireless barcode scanner"
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4">
+                                <rect x="5" y="2" width="14" height="20" rx="2" ry="2"></rect>
+                                <line x1="12" y1="18" x2="12.01" y2="18"></line>
+                              </svg>
+                              <span>{isPhoneScannerConnected ? 'Phone Active ✓' : 'Phone as Scanner'}</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="plan-locked-chip-light"
+                              onClick={() => openUpgradePlan('Phone as Scanner')}
+                              title="Phone as Scanner requires a plan upgrade"
+                            >
+                              <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                              <span className="plan-locked-stack">
+                                <span className="plan-locked-title">Phone Scanner</span>
+                                <span className="plan-locked-sub-light">Upgrade Plan</span>
+                              </span>
+                            </button>
+                          )}
                         </div>
 
                         {/* Find Product / No Barcode Button */}
@@ -13014,9 +13550,33 @@ export function App() {
 
                             {/* Recognized Customer Details Footer */}
                             {selectedParty ? (
-                              <div style={{ marginTop: '0.45rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.74rem', color: '#15803d', fontWeight: 650 }}>
+                              <div style={{ marginTop: '0.45rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.74rem', color: '#15803d', fontWeight: 650, gap: '6px', flexWrap: 'wrap' }}>
                                 <span>Linked Customer: <strong>{selectedParty.name}</strong></span>
-                                {selectedParty.phone && <span className="mono">{selectedParty.phone}</span>}
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                  {selectedParty.phone && <span className="mono">{selectedParty.phone}</span>}
+                                  {!isPlanFeatureUnlocked('loyalty') && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openUpgradePlan('Customer Loyalty Management')}
+                                      title="Upgrade Plan to unlock Loyalty Rewards & Redemption"
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                        background: '#fefce8',
+                                        border: '1px solid #fde047',
+                                        borderRadius: '6px',
+                                        padding: '1px 6px',
+                                        fontSize: '0.68rem',
+                                        fontWeight: 700,
+                                        color: '#854d0e',
+                                        cursor: 'pointer',
+                                      }}
+                                    >
+                                      <Crown size={11} color="#d97706" /> Loyalty • Upgrade
+                                    </button>
+                                  )}
+                                </span>
                               </div>
                             ) : (
                               <div style={{ marginTop: '0.35rem', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.71rem', color: '#64748b' }}>
@@ -13239,27 +13799,43 @@ export function App() {
                               </span>
                             </div>
                             <div className="upi-tender-status" style={{ flexShrink: 0 }}>
-                              <button
-                                type="button"
-                                className={`upi-dual-screen-chip ${isCfdConnected ? 'live' : 'open'}`}
-                                onClick={() => {
-                                  const cfdUrl = `${window.location.origin}/customer-display`;
-                                  window.open(cfdUrl, 'CustomerFacingDisplay', 'width=1280,height=800,menubar=no,toolbar=no,location=no');
-                                  showToast('🖥️ Customer Display opened! Drag to your 2nd monitor.');
-                                }}
-                                title="Click to launch customer display on 2nd monitor"
-                                style={{ padding: '0.2rem 0.55rem', fontSize: '0.7rem' }}
-                              >
-                                <span className={`pulse-dot ${isCfdConnected ? 'active' : ''}`}></span>
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-                                    <line x1="8" y1="21" x2="16" y2="21"></line>
-                                    <line x1="12" y1="17" x2="12" y2="21"></line>
-                                  </svg>
-                                  <span>{isCfdConnected ? '2nd Screen Live' : 'Launch 2nd Screen'}</span>
-                                </span>
-                              </button>
+                              {isPlanFeatureUnlocked('customer_screen') ? (
+                                <button
+                                  type="button"
+                                  className={`upi-dual-screen-chip ${isCfdConnected ? 'live' : 'open'}`}
+                                  onClick={() => {
+                                    const cfdUrl = `${window.location.origin}/customer-display`;
+                                    window.open(cfdUrl, 'CustomerFacingDisplay', 'width=1280,height=800,menubar=no,toolbar=no,location=no');
+                                    showToast('🖥️ Customer Display opened! Drag to your 2nd monitor.');
+                                  }}
+                                  title="Click to launch customer display on 2nd monitor"
+                                  style={{ padding: '0.2rem 0.55rem', fontSize: '0.7rem' }}
+                                >
+                                  <span className={`pulse-dot ${isCfdConnected ? 'active' : ''}`}></span>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+                                      <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                                      <line x1="8" y1="21" x2="16" y2="21"></line>
+                                      <line x1="12" y1="17" x2="12" y2="21"></line>
+                                    </svg>
+                                    <span>{isCfdConnected ? '2nd Screen Live' : 'Launch 2nd Screen'}</span>
+                                  </span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="plan-locked-chip-light"
+                                  style={{ flex: 'unset', minHeight: '28px', padding: '0.18rem 0.55rem', borderRadius: '8px' }}
+                                  onClick={() => openUpgradePlan('Customer Screen')}
+                                  title="Customer Screen requires a plan upgrade"
+                                >
+                                  <Crown size={13} color="#d97706" style={{ flexShrink: 0 }} />
+                                  <span className="plan-locked-stack">
+                                    <span className="plan-locked-title" style={{ fontSize: '0.68rem' }}>2nd Screen</span>
+                                    <span className="plan-locked-sub-light" style={{ fontSize: '0.6rem' }}>Upgrade Plan</span>
+                                  </span>
+                                </button>
+                              )}
                             </div>
                           </div>
 
@@ -14427,16 +15003,32 @@ export function App() {
                         </div>
                         <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
                           {can(user?.role as any, 'items.write') && (
-                            <button
-                              type="button"
-                              className="bento-add-btn"
-                              style={{ padding: '0.4rem 0.75rem', fontSize: '0.78rem' }}
-                              onClick={() => {
-                                openAddItemModal();
-                              }}
-                            >
-                              + New Item
-                            </button>
+                            isProductLimitReached ? (
+                              <button
+                                type="button"
+                                className="plan-locked-chip-dark"
+                                style={{ flex: 'unset', minHeight: '32px', padding: '0.25rem 0.65rem' }}
+                                onClick={() => openUpgradePlan('Unlimited Products DB')}
+                                title={`Product DB limit reached (${activeProductCount}/${maxProductsLimit}) — Upgrade Plan`}
+                              >
+                                <Crown size={13} color="#facc15" style={{ flexShrink: 0 }} />
+                                <span className="plan-locked-stack">
+                                  <span className="plan-locked-title" style={{ fontSize: '0.72rem' }}>+ New Item</span>
+                                  <span className="plan-locked-sub-dark" style={{ fontSize: '0.62rem' }}>Upgrade Plan</span>
+                                </span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="bento-add-btn"
+                                style={{ padding: '0.4rem 0.75rem', fontSize: '0.78rem' }}
+                                onClick={() => {
+                                  openAddItemModal();
+                                }}
+                              >
+                                + New Item
+                              </button>
+                            )
                           )}
                           <button
                             type="button"
@@ -14746,8 +15338,27 @@ export function App() {
               return (
                 <div className="card product-catalog-page-card" key={`items-${selectedBranchScope}`}>
                   <div className="product-catalog-header">
-                    <div className="product-catalog-subheading">
-                      Track selling price, cost price, GST tax rates, units and live ledger stock
+                    <div className="product-catalog-subheading" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                      <span>Track selling price, cost price, GST tax rates, units and live ledger stock</span>
+                      {isProductLimitReached && (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '0.35rem',
+                            padding: '0.2rem 0.65rem',
+                            borderRadius: '999px',
+                            fontSize: '0.74rem',
+                            fontWeight: 700,
+                            background: '#fef2f2',
+                            color: '#b91c1c',
+                            border: '1px solid #fecaca',
+                          }}
+                        >
+                          <Crown size={12} color="#d97706" />
+                          Limit Reached
+                        </span>
+                      )}
                     </div>
                     <div className="product-catalog-toolbar">
                       {/* Search Bar */}
@@ -14811,16 +15422,32 @@ export function App() {
                             </option>
                           ))}
                         </select>
-                        <button
-                          className="btn btn-primary product-catalog-add-btn"
-                          onClick={openAddItemModal}
-                        >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                            <line x1="12" y1="5" x2="12" y2="19" />
-                            <line x1="5" y1="12" x2="19" y2="12" />
-                          </svg>
-                          <span>Add New Item</span>
-                        </button>
+                        {isProductLimitReached ? (
+                          <button
+                            type="button"
+                            className="plan-locked-chip-dark product-catalog-add-btn"
+                            style={{ flex: 'unset' }}
+                            onClick={() => openUpgradePlan('Unlimited Products DB')}
+                            title={`Product DB limit reached (${activeProductCount}/${maxProductsLimit}) — Upgrade Plan`}
+                          >
+                            <Crown size={15} color="#facc15" style={{ flexShrink: 0 }} />
+                            <span className="plan-locked-stack">
+                              <span className="plan-locked-title">+ Add New Item</span>
+                              <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            className="btn btn-primary product-catalog-add-btn"
+                            onClick={openAddItemModal}
+                          >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                              <line x1="12" y1="5" x2="12" y2="19" />
+                              <line x1="5" y1="12" x2="19" y2="12" />
+                            </svg>
+                            <span>Add New Item</span>
+                          </button>
+                        )}
                       </div>
 
                       {/* Secondary Action Buttons Grid */}
@@ -14835,62 +15462,131 @@ export function App() {
                           </svg>
                           <span>Categories</span>
                         </button>
-                        <button
-                          id="bulk-import-open-btn"
-                          className="btn btn-secondary product-catalog-action-btn"
-                          onClick={() => setShowBulkImportModal(true)}
-                          title="Bulk import products from Excel or spreadsheet"
-                        >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                            <polyline points="7 10 12 15 17 10" />
-                            <line x1="12" y1="15" x2="12" y2="3" />
-                          </svg>
-                          <span>Import Products</span>
-                        </button>
-                        <button
-                          id="scan-manufacturer-barcodes-catalog-btn"
-                          className="btn btn-secondary product-catalog-action-btn scan-barcodes-btn"
-                          onClick={() => {
-                            setScanMfrInitialItemId(null);
-                            setShowScanMfrModal(true);
-                          }}
-                          title="Scan and assign manufacturer barcodes using Camera, USB Scanner, or Phone"
-                        >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                            <circle cx="12" cy="13" r="4" />
-                          </svg>
-                          <span>Scan Barcodes</span>
-                        </button>
-                        <button
-                          id="bulk-print-custom-labels-btn"
-                          className="btn btn-secondary product-catalog-action-btn"
-                          onClick={() => setShowBulkBarcodeModal(true)}
-                          title="Select multiple products and set custom label quantities for each"
-                        >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                            <polyline points="6 9 6 2 18 2 18 9" />
-                            <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
-                            <rect x="6" y="14" width="12" height="8" />
-                          </svg>
-                          <span>Bulk Print Labels</span>
-                        </button>
-                        <button
-                          id="convert-supplier-invoice-btn"
-                          className="btn btn-secondary product-catalog-action-btn convert-invoice-btn"
-                          onClick={() => setShowSupplierInvoiceConverter(true)}
-                          title="Import products directly from a Supplier Invoice (PDF, JPG, PNG)"
-                        >
-                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                            <polyline points="14 2 14 8 20 8" />
-                            <line x1="8" y1="13" x2="16" y2="13" />
-                            <line x1="8" y1="17" x2="16" y2="17" />
-                            <polyline points="10 9 9 9 8 9" />
-                          </svg>
-                          <span>Import from Supplier Invoice</span>
-                        </button>
+                        {isProductLimitReached ? (
+                          <button
+                            id="bulk-import-open-btn"
+                            type="button"
+                            className="plan-locked-chip-light product-catalog-action-btn"
+                            style={{ flex: 'unset' }}
+                            onClick={() => openUpgradePlan('Unlimited Products DB')}
+                            title={`Product DB limit reached (${activeProductCount}/${maxProductsLimit}) — Upgrade Plan`}
+                          >
+                            <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                            <span className="plan-locked-stack">
+                              <span className="plan-locked-title">Import Products</span>
+                              <span className="plan-locked-sub-light">Upgrade Plan</span>
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            id="bulk-import-open-btn"
+                            className="btn btn-secondary product-catalog-action-btn"
+                            onClick={() => setShowBulkImportModal(true)}
+                            title="Bulk import products from Excel or spreadsheet"
+                          >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                              <polyline points="7 10 12 15 17 10" />
+                              <line x1="12" y1="15" x2="12" y2="3" />
+                            </svg>
+                            <span>Import Products</span>
+                          </button>
+                        )}
+                        {isPlanFeatureUnlocked('barcode') ? (
+                          <>
+                            <button
+                              id="scan-manufacturer-barcodes-catalog-btn"
+                              className="btn btn-secondary product-catalog-action-btn scan-barcodes-btn"
+                              onClick={() => {
+                                setScanMfrInitialItemId(null);
+                                setShowScanMfrModal(true);
+                              }}
+                              title="Scan and assign manufacturer barcodes using Camera, USB Scanner, or Phone"
+                            >
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                                <circle cx="12" cy="13" r="4" />
+                              </svg>
+                              <span>Scan Barcodes</span>
+                            </button>
+                            <button
+                              id="bulk-print-custom-labels-btn"
+                              className="btn btn-secondary product-catalog-action-btn"
+                              onClick={() => setShowBulkBarcodeModal(true)}
+                              title="Select multiple products and set custom label quantities for each"
+                            >
+                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                <polyline points="6 9 6 2 18 2 18 9" />
+                                <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+                                <rect x="6" y="14" width="12" height="8" />
+                              </svg>
+                              <span>Bulk Print Labels</span>
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              id="scan-manufacturer-barcodes-catalog-btn"
+                              type="button"
+                              className="plan-locked-chip-light product-catalog-action-btn"
+                              style={{ flex: 'unset' }}
+                              onClick={() => openUpgradePlan('Barcode Management')}
+                              title="Upgrade Plan to unlock Barcode Management"
+                            >
+                              <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                              <span className="plan-locked-stack">
+                                <span className="plan-locked-title">Scan Barcodes</span>
+                                <span className="plan-locked-sub-light">Upgrade Plan</span>
+                              </span>
+                            </button>
+                            <button
+                              id="bulk-print-custom-labels-btn"
+                              type="button"
+                              className="plan-locked-chip-light product-catalog-action-btn"
+                              style={{ flex: 'unset' }}
+                              onClick={() => openUpgradePlan('Barcode Management')}
+                              title="Upgrade Plan to unlock Bulk Print Labels"
+                            >
+                              <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                              <span className="plan-locked-stack">
+                                <span className="plan-locked-title">Bulk Print Labels</span>
+                                <span className="plan-locked-sub-light">Upgrade Plan</span>
+                              </span>
+                            </button>
+                          </>
+                        )}
+                        {isPlanFeatureUnlocked('photo_to_excel') ? (
+                          <button
+                            id="convert-supplier-invoice-btn"
+                            className="btn btn-secondary product-catalog-action-btn convert-invoice-btn"
+                            onClick={() => setShowSupplierInvoiceConverter(true)}
+                            title="Import products directly from a Supplier Invoice (PDF, JPG, PNG, WEBP)"
+                          >
+                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                              <polyline points="14 2 14 8 20 8" />
+                              <line x1="8" y1="13" x2="16" y2="13" />
+                              <line x1="8" y1="17" x2="16" y2="17" />
+                              <polyline points="10 9 9 9 8 9" />
+                            </svg>
+                            <span>Import from Supplier Invoice</span>
+                          </button>
+                        ) : (
+                          <button
+                            id="convert-supplier-invoice-btn"
+                            type="button"
+                            className="plan-locked-chip-light product-catalog-action-btn"
+                            style={{ flex: 'unset' }}
+                            onClick={() => openUpgradePlan('Photo to Excel (Invoice OCR)')}
+                            title="Upgrade Plan to unlock Photo to Excel (Invoice OCR)"
+                          >
+                            <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                            <span className="plan-locked-stack">
+                              <span className="plan-locked-title">Photo to Excel</span>
+                              <span className="plan-locked-sub-light">Upgrade Plan</span>
+                            </span>
+                          </button>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -16350,7 +17046,13 @@ export function App() {
                 }}
                 showToast={showToast}
                 onReloadItems={loadItems}
-                onOpenSupplierInvoiceConverter={() => setShowSupplierInvoiceConverter(true)}
+                onOpenSupplierInvoiceConverter={() => {
+                  if (!isPlanFeatureUnlocked('photo_to_excel')) {
+                    openUpgradePlan('Photo to Excel (Invoice OCR)');
+                    return;
+                  }
+                  setShowSupplierInvoiceConverter(true);
+                }}
               />
             )}
 
@@ -16478,7 +17180,15 @@ export function App() {
               (() => {
                 const roleUpper = String(user?.role || '').toUpperCase();
                 if (roleUpper === 'OWNER' || roleUpper === 'SUPER_ADMIN') {
-                  return <UserManagementView key={`users-${selectedBranchScope}`} isStoreManagerEnabled={isModuleVisible('store_manager')} />;
+                  return (
+                    <UserManagementView
+                      key={`users-${selectedBranchScope}`}
+                      isStoreManagerEnabled={isModuleVisible('store_manager')}
+                      isMultiBranchEnabled={isPlanFeatureUnlocked('multi_branch')}
+                      customerSubscription={customerSubscription}
+                      onUpgradePlan={openUpgradePlan}
+                    />
+                  );
                 }
                 if (roleUpper === 'MANAGER' || roleUpper === 'STORE_MANAGER') {
                   if (!isModuleVisible('store_manager')) {
@@ -16489,7 +17199,14 @@ export function App() {
                       </div>
                     );
                   }
-                  return <BranchUserManagementView key={`users-${selectedBranchScope}`} user={user} />;
+                  return (
+                    <BranchUserManagementView
+                      key={`users-${selectedBranchScope}`}
+                      user={user}
+                      customerSubscription={customerSubscription}
+                      onUpgradePlan={openUpgradePlan}
+                    />
+                  );
                 }
                 return (
                   <div style={{ padding: '60px 24px', textAlign: 'center', color: '#5F5B76' }}>
@@ -16620,6 +17337,30 @@ export function App() {
                           }}
                         />
 
+                        {isPlanFeatureUnlocked('photo_to_excel') ? (
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ borderRadius: '10px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                            onClick={() => setShowPurchaseOcrModal(true)}
+                          >
+                            <Camera size={15} /> Scan Bill (OCR)
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="plan-locked-chip-light"
+                            style={{ flex: 'unset', borderRadius: '10px', padding: '0.35rem 0.85rem' }}
+                            onClick={() => openUpgradePlan('Photo to Excel (Invoice OCR)')}
+                            title="Upgrade Plan to unlock Google Vision Bill OCR"
+                          >
+                            <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                            <span className="plan-locked-stack">
+                              <span className="plan-locked-title">Scan Bill (OCR)</span>
+                              <span className="plan-locked-sub-light">Upgrade Plan</span>
+                            </span>
+                          </button>
+                        )}
                         <button
                           className="btn btn-primary"
                           style={{ background: 'linear-gradient(135deg, #7A475B 0%, #653B4B 100%)', borderColor: '#653B4B', color: '#ffffff', borderRadius: '10px', fontWeight: 700 }}
@@ -17064,7 +17805,8 @@ export function App() {
             {/* TAB 6: SETTINGS & BUSINESS CONFIGURATION PACKS */}
             {user?.role !== 'cashier' && displayTab === 'settings' && (
               <div className="settings-page-wrapper">
-                {/* Single Horizontal Tab Navigation Bar: ONLY TWO TABS (General & Module Management) */}
+                {/* Horizontal Tab Navigation Bar (hidden for Developer role) */}
+                {!isDeveloperUser && (
                 <div
                   className="mm-settings-tabs settings-nav-tabs-bar"
                   style={{
@@ -17086,6 +17828,15 @@ export function App() {
                   >
                     General
                   </button>
+                  {isSuperAdminUser && (
+                    <button
+                      type="button"
+                      className={`mm-tab-item ${activeSettingsTab === 'My Subscription' ? 'active' : ''}`}
+                      onClick={() => setActiveSettingsTab('My Subscription')}
+                    >
+                      My Subscription
+                    </button>
+                  )}
                   {isSuperAdminUser && isDeveloperMode && (
                     <button
                       type="button"
@@ -17111,9 +17862,43 @@ export function App() {
                     </button>
                   )}
                 </div>
+                )}
 
                 {/* Content below the tabs */}
-                {isDeveloperMode && isSuperAdminUser && activeSettingsTab === 'Module Management' ? (
+                {isDeveloperUser ? (
+                  activeSettingsTab === 'Plan Access Control' ? (
+                    <PlanAccessControlView showToast={(msg, type) => showToast(msg, type)} />
+                  ) : activeSettingsTab === 'Module Management' ? (
+                    <ModuleManagementView
+                      isDeveloperPortal={true}
+                      onModuleAccessUpdated={(newCfg) => setModuleAccessConfig(newCfg)}
+                      onNavigateTab={(tab) => setActiveTab(tab as any)}
+                      onSelectSettingsTab={(tab) => setActiveSettingsTab(tab)}
+                      showToast={(msg, type) => showToast(msg, type)}
+                    />
+                  ) : (
+                    <DeveloperSubscriptionPortal
+                      activeSection={(
+                        activeSettingsTab === 'New Customers'
+                          ? 'new_customers'
+                          : activeSettingsTab === 'Trial Customers'
+                            ? 'trial_customers'
+                            : activeSettingsTab === 'Active Customers'
+                              ? 'active_customers'
+                              : activeSettingsTab === 'Plan Management'
+                                ? 'plans'
+                                : activeSettingsTab === 'Subscription History'
+                                  ? 'history'
+                                  : activeSettingsTab === 'Tenant Databases'
+                                    ? 'databases'
+                                    : 'dashboard'
+                      ) as DeveloperPortalSection}
+                      showToast={(msg, type) => showToast(msg, type)}
+                    />
+                  )
+                ) : activeSettingsTab === 'My Subscription' ? (
+                  <SubscriptionManagementView showToast={(msg, type) => showToast(msg, type)} />
+                ) : isDeveloperMode && isSuperAdminUser && activeSettingsTab === 'Module Management' ? (
                   <ModuleManagementView
                     onModuleAccessUpdated={(newCfg) => setModuleAccessConfig(newCfg)}
                     onNavigateTab={(tab) => setActiveTab(tab as any)}
@@ -17791,8 +18576,8 @@ export function App() {
                       </div>
                     )}
 
-                    {/* Section: Payments & Integrations (Shop Specific) - PROTECTED: ONLY visible when Developer Mode is active & Payment Integrations tab is selected */}
-                    {isDeveloperMode && isSuperAdminUser && activeSettingsTab === 'Payment Integrations' && (
+                    {/* Section: Payments & Integrations (Shop Specific) - Client Business Settings only */}
+                    {!isDeveloperUser && isDeveloperMode && isSuperAdminUser && activeSettingsTab === 'Payment Integrations' && (
                       <div className="card settings-section" style={{ background: '#ffffff', borderRadius: '16px', border: '1px solid var(--border)', boxShadow: '0 4px 16px rgba(49, 46, 129, 0.05)', padding: '1.75rem', marginBottom: '2rem' }}>
                         {/* Header with Title and Modern Status Badge */}
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem', paddingBottom: '1rem', borderBottom: '1px solid var(--border)' }}>
@@ -19939,13 +20724,17 @@ export function App() {
             suppliers={parties.filter((p) => p.type === 'supplier')}
             initialSupplierRows={bulkImportInitialRows}
             initialSourceLabel="Supplier Invoice"
+            initialSupplierName={bulkImportInitialSupplierMeta?.supplierName}
+            initialSupplierInvoiceNumber={bulkImportInitialSupplierMeta?.invoiceNumber}
             onClose={() => {
               setShowBulkImportModal(false);
               setBulkImportInitialRows(null);
+              setBulkImportInitialSupplierMeta(null);
             }}
             onOpenSupplierInvoiceConverter={() => {
               setShowBulkImportModal(false);
               setBulkImportInitialRows(null);
+              setBulkImportInitialSupplierMeta(null);
               setShowSupplierInvoiceConverter(true);
             }}
             onImportDone={() => {
@@ -19964,10 +20753,50 @@ export function App() {
             suppliers={parties.filter((p) => p.type === 'supplier')}
             existingItems={items}
             onClose={() => setShowSupplierInvoiceConverter(false)}
-            onOpenBulkImport={(rows) => {
+            onOpenBulkImport={(rows, meta) => {
               setShowSupplierInvoiceConverter(false);
+              if (isProductLimitReached) {
+                promptProductLimitUpgrade();
+                return;
+              }
               setBulkImportInitialRows(rows && rows.length > 0 ? rows : null);
+              setBulkImportInitialSupplierMeta(meta || null);
               setShowBulkImportModal(true);
+            }}
+          />
+        )}
+
+        {/* PURCHASE INVOICE OCR MODAL (GOOGLE CLOUD VISION) */}
+        {showPurchaseOcrModal && (
+          <PurchaseInvoiceOcrModal
+            suppliers={parties.filter((p) => p.type === 'supplier')}
+            catalogItems={items}
+            onClose={() => setShowPurchaseOcrModal(false)}
+            onApplyOcr={(ocr: PurchaseInvoiceOcrResult) => {
+              if (ocr.supplier.matchedSupplierId) setPurSupplierId(ocr.supplier.matchedSupplierId);
+              if (ocr.invoice.invoiceNumber) setPurSupplierInvoiceNumber(ocr.invoice.invoiceNumber);
+              if (ocr.invoice.invoiceDate) setPurSupplierInvoiceDate(ocr.invoice.invoiceDate);
+              if (ocr.invoice.otherChargesRupees > 0) setPurOtherChargesRupees(String(ocr.invoice.otherChargesRupees));
+              if (ocr.items.length > 0) {
+                setPurLines(
+                  ocr.items.map((it) => ({
+                    itemId: it.matchedItemId || '',
+                    name: it.matchedItemName || it.name,
+                    unit: it.unit || 'pcs',
+                    receivedQty: it.qty || 1,
+                    billedQty: it.qty || 1,
+                    costRupees: it.costRupees || 0,
+                    taxRateBp: it.taxRateBp || 0,
+                    discountRupees: it.discountRupees || 0,
+                    batchNo: '',
+                    expiry: '',
+                    trackBatch: it.trackBatch,
+                  }))
+                );
+              }
+              setShowPurchaseOcrModal(false);
+              setShowPurchaseModal(true);
+              showToast(`Loaded ${ocr.items.length} extracted item(s) into Purchase Entry for review.`, 'success');
             }}
           />
         )}
@@ -22724,13 +23553,25 @@ export function App() {
                       </div>
 
                       <div style={{ display: 'flex', gap: '0.5rem' }}>
-                        <button
-                          type="button"
-                          className="pbm-pill-btn"
-                          onClick={openAddItemModal}
-                        >
-                          <PlusIcon size={12} /> New Item
-                        </button>
+                        {isProductLimitReached ? (
+                          <button
+                            type="button"
+                            className="pbm-pill-btn"
+                            style={{ background: '#fefce8', color: '#b45309', borderColor: '#fde047' }}
+                            onClick={promptProductLimitUpgrade}
+                            title={`Product DB limit reached (${activeProductCount}/${maxProductsLimit}) — Upgrade Plan`}
+                          >
+                            <Crown size={12} color="#d97706" /> New Item • Upgrade Plan
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            className="pbm-pill-btn"
+                            onClick={openAddItemModal}
+                          >
+                            <PlusIcon size={12} /> New Item
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="pbm-pill-btn"
@@ -27359,7 +28200,11 @@ export function App() {
           isPhoneScannerConnected={isPhoneScannerConnected}
           scannerPairingUrl={scannerPairingUrl}
           externalBarcodeScan={externalBarcodeScan}
-          onOpenMobileScannerModal={() => setShowMobileScannerModal(true)}
+          onOpenMobileScannerModal={
+            isPlanFeatureUnlocked('phone_scanner')
+              ? () => setShowMobileScannerModal(true)
+              : () => openUpgradePlan('Phone as Scanner')
+          }
           onSelectForExchange={(lines, origInv) => {
             setActiveExchangeLines(lines);
             setActiveExchangeOrigBill(origInv);
@@ -27519,6 +28364,250 @@ export function App() {
           }))}
           totalMinor={cartTotalMinor}
         />
+
+        {/* Trial Expiring Soon Warning Popup (<= 2 Days Remaining) */}
+        {showTrialEndingModal && isTrialExpiringSoonForClient && trialCountdown && (
+          <div
+            className="modal-overlay"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.6)',
+              backdropFilter: 'blur(3px)',
+              zIndex: 1200,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1rem',
+            }}
+          >
+            <div
+              style={{
+                background: '#ffffff',
+                borderRadius: '18px',
+                width: '100%',
+                maxWidth: '460px',
+                overflow: 'hidden',
+                boxShadow: '0 24px 64px rgba(15, 23, 42, 0.3)',
+                border: '1px solid #fde68a',
+              }}
+            >
+              <div
+                style={{
+                  background: 'linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%)',
+                  padding: '1.35rem 1.5rem 1.15rem',
+                  borderBottom: '1px solid #fde68a',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  justifyContent: 'space-between',
+                  gap: '1rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                  <div
+                    style={{
+                      width: '44px',
+                      height: '44px',
+                      borderRadius: '12px',
+                      background: '#f59e0b',
+                      color: '#ffffff',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round">
+                      <circle cx="12" cy="12" r="10" />
+                      <polyline points="12 6 12 12 16 14" />
+                    </svg>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#b45309', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+                      Free Trial Reminder
+                    </div>
+                    <h3 style={{ margin: '2px 0 0', fontSize: '1.22rem', fontWeight: 800, color: '#0f172a' }}>
+                      {trialCountdown.headlineText}
+                    </h3>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={dismissTrialEndingModal}
+                  aria-label="Close"
+                  style={{
+                    background: 'transparent',
+                    border: 'none',
+                    color: '#64748b',
+                    cursor: 'pointer',
+                    fontSize: '1.2rem',
+                    lineHeight: 1,
+                    padding: '4px',
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              <div style={{ padding: '1.25rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                <p style={{ margin: 0, fontSize: '0.9rem', color: '#334155', lineHeight: 1.5 }}>
+                  Your <strong>{customerSubscription?.planCode || 'STANDARD'}</strong> free trial will end on{' '}
+                  <strong>
+                    {customerSubscription?.expiryDate
+                      ? new Date(customerSubscription.expiryDate).toLocaleString('en-IN', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                          hour: '2-digit',
+                          minute: '2-digit',
+                        })
+                      : '—'}
+                  </strong>
+                  . Upgrade to a paid plan before then to avoid any interruption to billing and inventory access.
+                </p>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'flex-end',
+                    gap: '0.65rem',
+                    marginTop: '0.35rem',
+                  }}
+                >
+                  <button type="button" className="btn btn-secondary" onClick={dismissTrialEndingModal}>
+                    Remind Me Later
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => {
+                      dismissTrialEndingModal();
+                      openUpgradePlan();
+                    }}
+                  >
+                    <Crown size={15} /> Upgrade Plan Now
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Trial Ended Blocking Screen (when trial has ended and client is outside My Subscription) */}
+        {isTrialEndedForClient && !(activeTab === 'settings' && activeSettingsTab === 'My Subscription') && (
+          <div
+            className="modal-overlay"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              background: 'rgba(15, 23, 42, 0.78)',
+              backdropFilter: 'blur(5px)',
+              zIndex: 1300,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: '1rem',
+            }}
+          >
+            <div
+              style={{
+                background: '#ffffff',
+                borderRadius: '20px',
+                width: '100%',
+                maxWidth: '480px',
+                overflow: 'hidden',
+                boxShadow: '0 28px 72px rgba(15, 23, 42, 0.45)',
+                border: '1px solid #fecaca',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  background: 'linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%)',
+                  padding: '1.75rem 1.5rem 1.35rem',
+                  borderBottom: '1px solid #fecaca',
+                }}
+              >
+                <div
+                  style={{
+                    width: '56px',
+                    height: '56px',
+                    borderRadius: '16px',
+                    background: '#dc2626',
+                    color: '#ffffff',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    marginBottom: '0.85rem',
+                  }}
+                >
+                  <Crown size={28} />
+                </div>
+                <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#b91c1c', letterSpacing: '0.08em', textTransform: 'uppercase' }}>
+                  {customerSubscription?.paymentStatus === 'trial' ? 'Free Trial Expired' : 'Subscription Expired'}
+                </div>
+                <h2 style={{ margin: '6px 0 0', fontSize: '1.45rem', fontWeight: 800, color: '#0f172a' }}>
+                  {customerSubscription?.paymentStatus === 'trial' ? 'Your Trial Has Ended' : 'Subscription Expired'}
+                </h2>
+              </div>
+
+              <div style={{ padding: '1.4rem 1.6rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <p style={{ margin: 0, fontSize: '0.92rem', color: '#475569', lineHeight: 1.55 }}>
+                  {customerSubscription?.paymentStatus === 'trial'
+                    ? `Your free trial on the ${customerSubscription?.planCode || 'STANDARD'} plan ended on ${
+                        customerSubscription?.expiryDate
+                          ? new Date(customerSubscription.expiryDate).toLocaleDateString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                            })
+                          : 'the scheduled date'
+                      }. Modules are locked until you choose a subscription plan.`
+                    : 'Your subscription period has ended. Please renew your plan to continue using all features.'}
+                </p>
+
+                <div
+                  style={{
+                    background: '#f8fafc',
+                    border: '1px solid #e2e8f0',
+                    borderRadius: '12px',
+                    padding: '0.75rem 1rem',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: '0.82rem',
+                    color: '#334155',
+                  }}
+                >
+                  <span>
+                    Plan: <strong>{customerSubscription?.planCode || 'STANDARD'}</strong>
+                  </span>
+                  <span>
+                    Status: <strong style={{ color: '#b91c1c' }}>EXPIRED</strong>
+                  </span>
+                  <span>
+                    Payment: <strong style={{ textTransform: 'uppercase' }}>{customerSubscription?.paymentStatus || 'TRIAL'}</strong>
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'center', marginTop: '0.25rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => handleLogout()}
+                  >
+                    Logout
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => openUpgradePlan()}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                  >
+                    <Crown size={15} /> Upgrade / Subscribe Now
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </BranchProvider>
   );

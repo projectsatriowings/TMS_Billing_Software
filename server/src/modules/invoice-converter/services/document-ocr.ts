@@ -1,5 +1,7 @@
 import { PDFParse } from 'pdf-parse';
 import { env } from '../../../env.ts';
+import { extractTextWithGoogleVision, resolveGoogleCredentialsPath } from '../../../services/googleVisionOcrService.ts';
+import { extractLayoutAndTableFromWords, type OcrWordBox } from '../../../services/ocrTableExtractor.ts';
 import type { BoundingBox, FieldConfidence } from '../schemas/invoice.schema.ts';
 import { MAX_INVOICE_PAGES } from './image-preprocessor.ts';
 
@@ -11,7 +13,7 @@ export interface OcrLineToken {
 }
 
 export interface OcrExtractionOutput {
-  provider: 'local-tesseract' | 'pdf-parse' | 'google-document-ai';
+  provider: 'google-vision' | 'local-tesseract' | 'pdf-parse' | 'google-document-ai';
   text: string;
   sparseText: string;
   pages: number;
@@ -185,18 +187,18 @@ export class LocalTesseractOcrProvider implements OcrProvider {
       }
     }
 
-    // Image OCR via Tesseract
+    // Image OCR via Tesseract with word bounding boxes for column-agnostic table reconstruction
     const { createWorker, PSM } = await getTesseract();
     const worker = await createWorker('eng');
     await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO, user_defined_dpi: '300' });
-    const ret = await worker.recognize(buffer);
+    const ret = await worker.recognize(buffer, {}, { blocks: true, text: true });
 
-    const mainText = (ret.data.text || '').trim();
+    const rawText = (ret.data.text || '').trim();
     let sparseText = '';
-    if (mainText.length < 40) {
+    if (rawText.length < 40) {
       try {
         await worker.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
-        const sparseRet = await worker.recognize(buffer);
+        const sparseRet = await worker.recognize(buffer, {}, { text: true });
         sparseText = (sparseRet.data.text || '').trim();
       } catch {
         // Sparse pass optional
@@ -205,29 +207,51 @@ export class LocalTesseractOcrProvider implements OcrProvider {
 
     await worker.terminate();
 
+    const wordBoxes: OcrWordBox[] = [];
     const ocrLines: OcrLineToken[] = [];
-    const rawLines = (ret.data as any).lines as Array<{ text: string; confidence?: number; bbox?: any }> | undefined;
-    if (Array.isArray(rawLines)) {
-      for (const ln of rawLines) {
-        if (!ln.text?.trim()) continue;
-        const score = typeof ln.confidence === 'number' ? Math.max(0, Math.min(1, ln.confidence / 100)) : null;
-        ocrLines.push({
-          text: ln.text.trim(),
-          page: 1,
-          confidence: score !== null ? { score, status: 'scored' } : { score: null, status: 'unknown' },
-          bbox: ln.bbox
-            ? {
-                page: 1,
-                x: ln.bbox.x0 ?? 0,
-                y: ln.bbox.y0 ?? 0,
-                width: (ln.bbox.x1 ?? 0) - (ln.bbox.x0 ?? 0),
-                height: (ln.bbox.y1 ?? 0) - (ln.bbox.y0 ?? 0),
-                unit: 'px',
-              }
-            : null,
-        });
+    const blocks = ((ret.data as any).blocks || []) as any[];
+    for (const block of blocks) {
+      for (const para of block?.paragraphs || []) {
+        for (const ln of para?.lines || []) {
+          const lineText = (ln?.text || '').trim();
+          const lineConf = typeof ln?.confidence === 'number' ? Math.max(0, Math.min(1, ln.confidence / 100)) : null;
+          if (lineText) {
+            ocrLines.push({
+              text: lineText,
+              page: 1,
+              confidence: lineConf !== null ? { score: lineConf, status: 'scored' } : { score: null, status: 'unknown' },
+              bbox: ln?.bbox
+                ? {
+                    page: 1,
+                    x: ln.bbox.x0 ?? 0,
+                    y: ln.bbox.y0 ?? 0,
+                    width: (ln.bbox.x1 ?? 0) - (ln.bbox.x0 ?? 0),
+                    height: (ln.bbox.y1 ?? 0) - (ln.bbox.y0 ?? 0),
+                    unit: 'px',
+                  }
+                : null,
+            });
+          }
+          for (const wd of ln?.words || []) {
+            const wt = (wd?.text || '').trim();
+            if (!wt || !wd?.bbox) continue;
+            const wConf = typeof wd?.confidence === 'number' ? Math.max(0, Math.min(1, wd.confidence / 100)) : null;
+            wordBoxes.push({
+              text: wt,
+              x0: wd.bbox.x0 ?? 0,
+              x1: wd.bbox.x1 ?? 0,
+              y0: wd.bbox.y0 ?? 0,
+              y1: wd.bbox.y1 ?? 0,
+              page: 1,
+              confidence: wConf,
+            });
+          }
+        }
       }
     }
+
+    const { layoutLines, tableData } = extractLayoutAndTableFromWords(wordBoxes);
+    const structuredText = layoutLines.length > 0 ? layoutLines.join('\n') : rawText;
 
     const avgConf = typeof ret.data.confidence === 'number' && ret.data.confidence > 0
       ? Math.max(0, Math.min(1, ret.data.confidence / 100))
@@ -235,12 +259,71 @@ export class LocalTesseractOcrProvider implements OcrProvider {
 
     return {
       provider: 'local-tesseract',
-      text: (ret.data.text || '').trim(),
+      text: structuredText,
       sparseText,
       pages: 1,
       isOcr: true,
+      tableData: tableData.length > 0 ? tableData : undefined,
       lines: ocrLines,
       averageConfidence: avgConf,
+    };
+  }
+}
+
+/**
+ * Cloud OCR Provider: Google Cloud Vision API backed by googleVisionOcrService.ts.
+ * Requires GOOGLE_APPLICATION_CREDENTIALS pointing to a valid Service Account JSON file.
+ */
+export class GoogleVisionOcrProvider implements OcrProvider {
+  readonly name = 'google-vision';
+
+  isConfigured(): boolean {
+    return Boolean(resolveGoogleCredentialsPath());
+  }
+
+  async extract(
+    buffer: Buffer,
+    fileName: string,
+    mimeType: string,
+    cacheScope?: string
+  ): Promise<OcrExtractionOutput> {
+    if (!this.isConfigured()) {
+      throw new Error('Google Cloud Vision credentials are not configured');
+    }
+
+    const res = await extractTextWithGoogleVision({
+      buffer,
+      fileName,
+      mimeType,
+      languageHints: ['en'],
+      cacheScope,
+      maxPdfPages: MAX_INVOICE_PAGES,
+    });
+
+    const text = res.layoutLines.length > 0 ? res.layoutLines.join('\n') : res.rawText;
+    const confidence: FieldConfidence =
+      res.confidence !== null ? { score: res.confidence, status: 'scored' } : { score: null, status: 'unknown' };
+
+    const lines: OcrLineToken[] = text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => ({
+        text: line,
+        page: 1,
+        confidence,
+        bbox: null,
+      }));
+
+    return {
+      provider: 'google-vision',
+      text,
+      sparseText: '',
+      pages: res.pages,
+      isOcr: true,
+      tableData: res.tableData,
+      lines,
+      averageConfidence: res.confidence,
     };
   }
 }

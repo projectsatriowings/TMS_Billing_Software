@@ -3,6 +3,8 @@ import { forbidden, unauthorized, type AuthUser, type Ctx, type Handler } from '
 import { passwordStamp, verifyToken } from './security.ts';
 import { getTenantModuleAccess } from './routes/moduleManagement.ts';
 import { isModuleEnabledForRole } from '../../shared/modules.ts';
+import { getTenantDb } from './db/tenantManager.ts';
+import { getTenantSubscription } from './services/subscriptionService.ts';
 
 export const PERM_TO_MODULE: Partial<Record<Perm, string | string[]>> = {
   sell: 'pos',
@@ -33,8 +35,7 @@ export const PERM_TO_MODULE: Partial<Record<Perm, string | string[]>> = {
 /**
  * Reads the "Authorization: Bearer <token>" header. Returns null (never throws) when there is no valid session,
  * so public routes keep working even if the browser still holds an old token.
- * The user is re-read from the database on every request, so switching a user off or changing a role
- * or password takes effect immediately.
+ * Resolves the tenant's DB via getTenantDb(tid, masterDb) so isolated tenants are authenticated against their own DB.
  */
 export function makeAuthenticator(secret: string) {
   return async (ctx: Ctx): Promise<AuthUser | null> => {
@@ -51,10 +52,24 @@ export function makeAuthenticator(secret: string) {
     if (!tokenStr) return null;
     const p = verifyToken(tokenStr, secret);
     if (!p) return null;
-    const u = await ctx.db.one<any>(
+
+    let targetDb = ctx.db;
+    try {
+      targetDb = await getTenantDb(p.tid, ctx.masterDb);
+    } catch {
+      targetDb = ctx.masterDb;
+    }
+
+    let u = await targetDb.one<any>(
       'SELECT * FROM users WHERE id = ? AND tenant_id = ?',
       [p.sub, p.tid],
     );
+    if (!u && targetDb !== ctx.masterDb) {
+      u = await ctx.masterDb.one<any>(
+        'SELECT * FROM users WHERE id = ? AND tenant_id = ?',
+        [p.sub, p.tid],
+      );
+    }
     if (!u || !u.active || u.deletedAt || u.deleted_at || u.status === 'DISABLED' || passwordStamp(u.passwordHash) !== p.ph) return null;
     const parseAllowed = (v: any): string[] | null => {
       if (Array.isArray(v)) return v;
@@ -96,7 +111,7 @@ export const requirePerm = (perm: Perm): Handler => async (ctx) => {
 
   // Check dynamic role module access enforcement
   const target = PERM_TO_MODULE[perm];
-  if (target && ctx.user.role !== 'owner' && String(ctx.user.role).toUpperCase() !== 'SUPER_ADMIN') {
+  if (target && ctx.user.role !== 'owner' && ctx.user.role !== 'developer' && String(ctx.user.role).toUpperCase() !== 'SUPER_ADMIN') {
     const userRole = ctx.user.role;
     const access = await getTenantModuleAccess(ctx.db, ctx.user.tenantId);
     const targetModules = Array.isArray(target) ? target : [target];
@@ -108,4 +123,43 @@ export const requirePerm = (perm: Perm): Handler => async (ctx) => {
       });
     }
   }
+};
+
+/** Check whether a tenant's active subscription grants at least one of the listed feature keys. */
+export async function assertAnyFeatureAccess(ctx: Ctx, featureKeys: string[]): Promise<void> {
+  if (!ctx.user) throw unauthorized();
+  if (ctx.user.role === 'developer') return;
+
+  // If tenant has no customer_subscriptions row (legacy / unit-test fixture), allow gracefully
+  const hasRow = await ctx.masterDb.one<{ id: string }>(
+    'SELECT id FROM customer_subscriptions WHERE tenant_id = ? LIMIT 1',
+    [ctx.user.tenantId]
+  ).catch(() => undefined);
+  if (!hasRow) return;
+
+  const sub = await getTenantSubscription(ctx.masterDb, ctx.user.tenantId);
+  if (!sub.isAccessGranted) {
+    throw forbidden(
+      sub.isExpired
+        ? 'Your subscription has expired. Please renew your plan to continue using this feature.'
+        : 'Your subscription is awaiting payment verification or activation.',
+      sub.isExpired ? 'SUBSCRIPTION_EXPIRED' : 'SUBSCRIPTION_INACTIVE',
+      { status: sub.status, paymentStatus: sub.paymentStatus }
+    );
+  }
+
+  const allowed = featureKeys.some((k) => Boolean(sub.effectiveFeatures[k]));
+  if (!allowed) {
+    throw forbidden(
+      `This feature (${featureKeys[0]}) is not included in your current ${sub.planName}. Please upgrade your plan.`,
+      'FEATURE_NOT_IN_PLAN',
+      { feature: featureKeys[0], planCode: sub.planCode }
+    );
+  }
+}
+
+/** Route guard: requires at least one subscription feature key to be unlocked. */
+export const requireFeature = (featureKeyOrKeys: string | string[]): Handler => async (ctx) => {
+  const keys = Array.isArray(featureKeyOrKeys) ? featureKeyOrKeys : [featureKeyOrKeys];
+  await assertAnyFeatureAccess(ctx, keys);
 };

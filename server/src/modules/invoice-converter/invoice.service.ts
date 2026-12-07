@@ -28,6 +28,7 @@ import type {
 } from './schemas/invoice.schema.ts';
 import { preprocessInvoiceBuffer } from './services/image-preprocessor.ts';
 import {
+  GoogleVisionOcrProvider,
   GoogleDocumentAiOcrProvider,
   LocalTesseractOcrProvider,
   type OcrExtractionOutput,
@@ -55,13 +56,19 @@ function cleanupExpiredTempFiles() {
 }
 
 export function getProcessingCapabilities(): ProcessingCapabilities {
+  const vision = new GoogleVisionOcrProvider();
   const docAi = new GoogleDocumentAiOcrProvider();
   const gemini = new GeminiVisionExtractor();
+  const cloudOcrProvider = vision.isConfigured()
+    ? 'google-vision'
+    : docAi.isConfigured()
+      ? 'google-document-ai'
+      : 'none';
   return {
     localPreprocessing: true,
     localOcrEngine: 'tesseract.js+pdf-parse',
-    cloudOcrProvider: docAi.isConfigured() ? 'google-document-ai' : 'none',
-    cloudOcrConfigured: docAi.isConfigured(),
+    cloudOcrProvider,
+    cloudOcrConfigured: vision.isConfigured() || docAi.isConfigured(),
     aiProvider: gemini.isConfigured() ? 'gemini-vision' : 'none',
     aiConfigured: gemini.isConfigured(),
   };
@@ -278,12 +285,13 @@ export async function runExtractionJob(
     [opts.jobId]
   );
 
+  const visionOcr = new GoogleVisionOcrProvider();
   const docAi = new GoogleDocumentAiOcrProvider();
   const localOcr = new LocalTesseractOcrProvider();
   const gemini = new GeminiVisionExtractor();
 
   let ocrResult: OcrExtractionOutput = {
-    provider: 'local-tesseract',
+    provider: visionOcr.isConfigured() ? 'google-vision' : 'local-tesseract',
     text: '',
     sparseText: '',
     pages: 1,
@@ -292,10 +300,27 @@ export async function runExtractionJob(
     averageConfidence: null,
   };
 
-  // For digital PDFs or when Cloud/Local OCR is needed (skip slow Tesseract on images if Gemini Vision is configured)
-  const shouldRunOcrFirst = docAi.isConfigured() || pre.fileType !== 'image' || !gemini.isConfigured();
+  const isPlainTextUpload = pre.mimeType.startsWith('text/') || fileName.toLowerCase().endsWith('.txt');
+
+  // Prefer Google Cloud Vision OCR for image/PDF documents when configured; fall back cleanly only if unconfigured or local test fixtures
+  const shouldRunOcrFirst =
+    visionOcr.isConfigured() || docAi.isConfigured() || pre.fileType !== 'image' || !gemini.isConfigured();
   if (shouldRunOcrFirst) {
-    if (docAi.isConfigured()) {
+    if (!isPlainTextUpload && visionOcr.isConfigured()) {
+      try {
+        ocrResult = await visionOcr.extract(pre.originalBuffer, fileName, pre.mimeType, opts.tenantId);
+      } catch (visionErr: any) {
+        if (docAi.isConfigured()) {
+          try {
+            ocrResult = await docAi.extract(pre.processedBuffer, fileName, pre.mimeType);
+          } catch {
+            ocrResult = await localOcr.extract(pre.processedBuffer, fileName, pre.mimeType);
+          }
+        } else {
+          ocrResult = await localOcr.extract(pre.processedBuffer, fileName, pre.mimeType);
+        }
+      }
+    } else if (!isPlainTextUpload && docAi.isConfigured()) {
       try {
         ocrResult = await docAi.extract(pre.processedBuffer, fileName, pre.mimeType);
       } catch {
@@ -369,7 +394,7 @@ export async function runExtractionJob(
     header = {
       supplierName: legacyMeta.supplierName || null,
       supplierGstin: legacyMeta.supplierGstin || null,
-      supplierAddress: null,
+      supplierAddress: legacyMeta.supplierAddress || null,
       invoiceNumber: legacyMeta.invoiceNumber || null,
       invoiceDate: legacyMeta.invoiceDate || null,
       purchaseOrderNumber: null,
@@ -377,12 +402,12 @@ export async function runExtractionJob(
       billingAddress: null,
       shippingAddress: legacyMeta.buyerAddress || null,
       subtotal: legacyMeta.subtotalAmount ?? null,
-      discount: null,
+      discount: legacyMeta.discountAmount ?? null,
       sgst: legacyMeta.sgstAmount ?? null,
       cgst: legacyMeta.cgstAmount ?? null,
       igst: legacyMeta.igstAmount ?? null,
       otherCharges: null,
-      roundOff: null,
+      roundOff: legacyMeta.roundOffAmount ?? null,
       finalInvoiceAmount: legacyMeta.totalAmount ?? null,
     };
 

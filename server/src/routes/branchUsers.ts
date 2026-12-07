@@ -7,6 +7,7 @@ import { j, type DB } from '../db/index.ts';
 import { enqueueUserEmail, getOwnerEmailForTenant, enqueueDeletionAlertEmail } from '../services/mailer.ts';
 import { deleteUserSafely } from '../services/userDelete.ts';
 import { invalidateTodayDashboardCache } from './dashboard.ts';
+import { assertTenantCapacity } from '../services/subscriptionService.ts';
 
 /**
  * Resolves the logged-in Store Manager's branch strictly from their session/record.
@@ -264,6 +265,7 @@ export function registerBranchUsers(r: Router) {
   r.post('/api/branch/counters', async (ctx) => {
     const branch = await requireStoreManagerBranch(ctx);
     const tenantId = ctx.user!.tenantId;
+    await assertTenantCapacity(ctx.masterDb, ctx.db, tenantId, 'counter', { branchId: branch.id, branchCode: branch.code });
     const b = ctx.body ?? {};
 
     const name = V.str(b.name, 'Counter name', { required: true, max: 80 }).trim();
@@ -492,6 +494,7 @@ export function registerBranchUsers(r: Router) {
   r.post('/api/branch/cashiers', async (ctx) => {
     const branch = await requireStoreManagerBranch(ctx);
     const tenantId = ctx.user!.tenantId;
+    await assertTenantCapacity(ctx.masterDb, ctx.db, tenantId, 'cashier', { branchId: branch.id, branchCode: branch.code });
     const b = ctx.body ?? {};
 
     const name = V.str(b.name, 'Full name', { required: true, max: 80 }).trim();

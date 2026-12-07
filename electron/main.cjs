@@ -61,20 +61,50 @@ function getConfigPath() {
   return path.join(app.getPath('userData'), 'server-config.json');
 }
 
-function getSavedServerUrl() {
+function getSavedConfig() {
   try {
     const cfgPath = getConfigPath();
     if (fs.existsSync(cfgPath)) {
-      const data = JSON.parse(fs.readFileSync(cfgPath, 'utf-8'));
-      if (data && data.serverUrl) {
-        const saved = String(data.serverUrl).trim();
-        // Auto-migrate any previously saved old domain URL to the new production domain
-        if (/^https?:\/\/billing\.atriowings\.in(\/|$)/i.test(saved)) {
-          saveServerUrl(LIVE_PRODUCTION_URL);
-          return LIVE_PRODUCTION_URL;
-        }
-        return saved;
+      return JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) || {};
+    }
+  } catch (err) {
+    console.error('[A2Z Desktop] Error reading server config:', err);
+    logToFile(`Error reading server config: ${err.message}`);
+  }
+  return {};
+}
+
+function isDesktopOnboarded() {
+  return Boolean(getSavedConfig().onboarded);
+}
+
+function markDesktopOnboarded() {
+  try {
+    const cfgPath = getConfigPath();
+    const existing = getSavedConfig();
+    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+    fs.writeFileSync(
+      cfgPath,
+      JSON.stringify({ ...existing, onboarded: true, updatedAt: new Date().toISOString() }, null, 2)
+    );
+    return true;
+  } catch (err) {
+    console.error('[A2Z Desktop] Error saving onboarded flag:', err);
+    return false;
+  }
+}
+
+function getSavedServerUrl() {
+  try {
+    const data = getSavedConfig();
+    if (data && data.serverUrl) {
+      const saved = String(data.serverUrl).trim();
+      // Auto-migrate any previously saved old domain URL to the new production domain
+      if (/^https?:\/\/billing\.atriowings\.in(\/|$)/i.test(saved)) {
+        saveServerUrl(LIVE_PRODUCTION_URL);
+        return LIVE_PRODUCTION_URL;
       }
+      return saved;
     }
   } catch (err) {
     console.error('[A2Z Desktop] Error reading server config:', err);
@@ -84,14 +114,15 @@ function getSavedServerUrl() {
   if (app.isPackaged) {
     return process.env.APP_URL || LIVE_PRODUCTION_URL;
   }
-  return process.env.APP_URL || (process.env.ELECTRON_DEV === 'true' ? `http://localhost:${process.env.PORT || 3001}` : LIVE_PRODUCTION_URL);
+  return process.env.APP_URL || (process.env.ELECTRON_DEV === 'true' ? `http://localhost:${process.env.PORT || 3000}` : LIVE_PRODUCTION_URL);
 }
 
 function saveServerUrl(url) {
   try {
     const cfgPath = getConfigPath();
+    const existing = getSavedConfig();
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
-    fs.writeFileSync(cfgPath, JSON.stringify({ serverUrl: url.trim(), updatedAt: new Date().toISOString() }, null, 2));
+    fs.writeFileSync(cfgPath, JSON.stringify({ ...existing, serverUrl: url.trim(), updatedAt: new Date().toISOString() }, null, 2));
     logToFile(`Saved server URL: ${url.trim()}`);
     return true;
   } catch (err) {
@@ -295,9 +326,13 @@ async function createWindow() {
   }, 1500);
 
   const isDev = process.env.ELECTRON_DEV === 'true' || !app.isPackaged;
-  const targetUrl = getSavedServerUrl();
+  const rawTargetUrl = getSavedServerUrl();
+  const hasExplicitHash = rawTargetUrl.includes('#');
+  const targetUrl = !isDesktopOnboarded() && !hasExplicitHash
+    ? `${rawTargetUrl.replace(/\/$/, '')}/#register`
+    : rawTargetUrl;
 
-  logToFile(`Target URL: ${targetUrl}, isDev: ${isDev}, isPackaged: ${app.isPackaged}`);
+  logToFile(`Target URL: ${targetUrl}, onboarded: ${isDesktopOnboarded()}, isDev: ${isDev}, isPackaged: ${app.isPackaged}`);
 
   // Handle connection errors gracefully
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
@@ -378,6 +413,8 @@ ipcMain.handle('get-app-version', () => app.getVersion());
 ipcMain.handle('get-server-url', () => getSavedServerUrl());
 
 ipcMain.handle('save-server-url', (event, url) => saveServerUrl(url));
+
+ipcMain.handle('mark-onboarded', () => markDesktopOnboarded());
 
 ipcMain.handle('get-printers', async () => {
   if (!mainWindow) return [];

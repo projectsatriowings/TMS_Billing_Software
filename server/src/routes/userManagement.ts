@@ -7,6 +7,7 @@ import { j, type DB } from '../db/index.ts';
 import { enqueueUserEmail, sendTestEmail, getOwnerEmailForTenant, enqueueDeletionAlertEmail } from '../services/mailer.ts';
 import { deleteUserSafely } from '../services/userDelete.ts';
 import { ensureDedicatedCounters } from './branches.ts';
+import { assertTenantCapacity } from '../services/subscriptionService.ts';
 
 /**
  * Super Admin check: only 'owner' or 'super_admin' roles have access.
@@ -301,14 +302,16 @@ export function registerUserManagement(r: Router) {
       [tenantId]
     );
 
-    // 3. Counters total, active, distinct branches
+    // 3. Counters total, active, distinct branches (exclude internal manager system counters)
     const counterStats = await ctx.db.one<any>(
       `SELECT
          COUNT(*)::int AS total,
          COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active,
          COUNT(DISTINCT branch_id)::int AS branches
        FROM counters
-       WHERE tenant_id = ?`,
+       WHERE tenant_id = ?
+         AND upper(code) NOT LIKE '%-MGR'
+         AND lower(name) NOT LIKE 'manager counter%'`,
       [tenantId]
     );
 
@@ -494,6 +497,7 @@ export function registerUserManagement(r: Router) {
   r.post('/api/managers', async (ctx) => {
     requireSuperAdmin(ctx);
     const tenantId = ctx.user!.tenantId;
+    await assertTenantCapacity(ctx.masterDb, ctx.db, tenantId, 'manager');
     const b = ctx.body ?? {};
 
     const name = V.str(b.name, 'Full name', { required: true, max: 80 }).trim();
@@ -927,6 +931,8 @@ export function registerUserManagement(r: Router) {
        JOIN branches b ON b.id = c.branch_id
        LEFT JOIN users u ON u.id = b.manager_id
        WHERE c.tenant_id = ?
+         AND upper(c.code) NOT LIKE '%-MGR'
+         AND lower(c.name) NOT LIKE 'manager counter%'
        ORDER BY b.name ASC, c.name ASC`,
       [tenantId],
     );
@@ -1014,6 +1020,8 @@ export function registerUserManagement(r: Router) {
 
     const branch = await ctx.db.one('SELECT id FROM branches WHERE id = ? AND tenant_id = ?', [branchId, tenantId]);
     if (!branch) throw notFound('Branch');
+
+    await assertTenantCapacity(ctx.masterDb, ctx.db, tenantId, 'counter', { branchId });
 
     const existingCode = await ctx.db.one(
       'SELECT id FROM counters WHERE tenant_id = ? AND code = ?',

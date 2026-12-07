@@ -143,8 +143,15 @@ function normalizeRow(row: any): any {
   return row;
 }
 
+export interface ConnectPgOptions {
+  max?: number;
+  idleTimeoutMillis?: number;
+  connectionTimeoutMillis?: number;
+  warmPing?: boolean;
+}
+
 /** Real driver: the `pg` package (works with Neon's pooled or direct connection string). */
-export async function connectPg(url: string): Promise<DB> {
+export async function connectPg(url: string, opts: ConnectPgOptions = {}): Promise<DB> {
   const modName = 'pg'; // dynamic so the project still starts (with a clear message) when pg is not installed
   let pg: any;
   try {
@@ -162,20 +169,20 @@ export async function connectPg(url: string): Promise<DB> {
   // so connections are kept open for 10 minutes instead of being dropped after 10 s of quiet.
   const pool = new pg.Pool({
     connectionString: connUrl,
-    max: Number(process.env.DB_POOL_MAX ?? 20),
-    idleTimeoutMillis: Number(process.env.DB_IDLE_TIMEOUT_MS ?? 600_000),
-    connectionTimeoutMillis: 20_000,
+    max: opts.max ?? Number(process.env.DB_POOL_MAX ?? 20),
+    idleTimeoutMillis: opts.idleTimeoutMillis ?? Number(process.env.DB_IDLE_TIMEOUT_MS ?? 600_000),
+    connectionTimeoutMillis: opts.connectionTimeoutMillis ?? 20_000,
     keepAlive: true,
     keepAliveInitialDelayMillis: 10_000,
   });
   // While the app is in use, ping the database every 45 s so the pooled connection (and a
   // scale-to-zero database) stays warm. Stops pinging after 10 minutes without any query.
   let lastActivity = Date.now();
-  const warmTimer = setInterval(() => {
+  const warmTimer = opts.warmPing === false ? null : setInterval(() => {
     if (Date.now() - lastActivity > 600_000) return;
     pool.query('SELECT 1').catch(() => {});
   }, 45_000);
-  warmTimer.unref?.();
+  warmTimer?.unref?.();
   pool.on('error', (e: Error) => {
     console.warn(JSON.stringify({ level: 'warn', msg: 'pg pool error (handled)', error: e.message }));
   });
@@ -197,14 +204,14 @@ export async function connectPg(url: string): Promise<DB> {
         release: () => client.release(),
       };
     },
-    end: () => { clearInterval(warmTimer); return pool.end(); },
+    end: () => { if (warmTimer) clearInterval(warmTimer); return pool.end(); },
   };
   return createDB(raw, 'pg');
 }
 
-export async function connectDb(): Promise<DB> {
+export async function connectDb(urlOverride?: string): Promise<DB> {
   const driver = process.env.DB_DRIVER ?? 'pg';
-  const url = process.env.DATABASE_URL;
+  const url = urlOverride || process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL is not set. Copy .env.example to .env and paste your Neon connection string.');
   if (driver === 'wire') {
     const { connectWire } = await import('./wire.ts');
@@ -214,7 +221,7 @@ export async function connectDb(): Promise<DB> {
 }
 
 /** Apply pending schema migrations (safe to run on every start; serialised with an advisory lock). */
-export async function migrate(db: DB): Promise<number[]> {
+export async function migrate(db: DB, _opts?: { tenantId?: string }): Promise<number[]> {
   await db.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`);
   const applied: number[] = [];
   await db.tx(async (q) => {

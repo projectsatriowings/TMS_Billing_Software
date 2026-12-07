@@ -43,6 +43,9 @@ import { registerInvoiceConverter } from './modules/invoice-converter/invoice.ro
 import { registerWholesaleCustomers } from './routes/wholesaleCustomers.ts';
 import { registerModuleManagement } from './routes/moduleManagement.ts';
 import { registerDeveloper } from './routes/developer.ts';
+import { registerSubscriptions } from './routes/subscriptions.ts';
+import { registerTenantBilling } from './routes/tenantBilling.ts';
+import { getTenantDb } from './db/tenantManager.ts';
 import { registerVariants } from './routes/variants.ts';
 import { registerTailoring } from './routes/tailoring.ts';
 import { registerDamagedStock } from './routes/damagedStock.ts';
@@ -96,12 +99,26 @@ export function buildRouter(tokens: { secret: string; ttlSeconds: number }): Rou
   registerTemporarySales(r);
   registerDeveloper(r, tokens);
   registerModuleManagement(r, tokens);
+  registerSubscriptions(r);
+  registerTenantBilling(r);
   return r;
 }
 
 const SEVEN_DAYS = 60 * 60 * 24 * 7;
 
-export function createApp(db: DB, opts: { secret: string; ttlSeconds?: number; staticDir?: string; log?: boolean }): http.RequestListener {
+export function createApp(
+  db: DB,
+  opts: { secret: string; ttlSeconds?: number; staticDir?: string; log?: boolean; masterDb?: DB }
+): http.RequestListener {
   const router = buildRouter({ secret: opts.secret, ttlSeconds: opts.ttlSeconds ?? SEVEN_DAYS });
-  return createHandler({ db, router, authenticate: makeAuthenticator(opts.secret), staticDir: opts.staticDir, log: opts.log });
+  const masterDb = opts.masterDb ?? db;
+  return createHandler({
+    db,
+    masterDb,
+    resolveTenantDb: (tenantId, mDb) => getTenantDb(tenantId, mDb),
+    router,
+    authenticate: makeAuthenticator(opts.secret),
+    staticDir: opts.staticDir,
+    log: opts.log,
+  });
 }

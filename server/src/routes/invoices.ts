@@ -2,6 +2,7 @@ import { requirePerm, requireUser } from '../auth.ts';
 import { bad, forbidden, notFound, HtmlResponse, FileResponse, V, type Router } from '../http.ts';
 import { newId } from '../security.ts';
 import { j } from '../db/index.ts';
+import { getTenantDb } from '../db/tenantManager.ts';
 import { calcBill } from '../../../shared/tax.ts';
 import { renderBillDoc, type PrintableBill } from '../../../shared/bill.ts';
 import { stateName } from '../../../shared/states.ts';
@@ -1171,6 +1172,13 @@ export function registerInvoices(r: Router) {
       }
     }
 
+    // Register public bill share token in Master DB for cross-tenant link routing
+    ctx.masterDb.exec(
+      `INSERT INTO master_bill_shares (share_token, tenant_id, doc_type, doc_id)
+       VALUES (?, ?, 'invoice', ?) ON CONFLICT (share_token) DO NOTHING`,
+      [shareToken, tenantId, invoiceId]
+    ).catch(() => {});
+
     return {
       id: invoiceId,
       invoiceId,
@@ -1519,26 +1527,38 @@ export function registerInvoices(r: Router) {
   // Public Hosted Bill Link (/b/:token and /b/:token.pdf)
   r.get('/b/:token', async (ctx) => {
     const rawToken = ctx.params.token.replace(/\.pdf$/i, '');
-    let inv = await ctx.db.one('SELECT * FROM invoices WHERE share_token = ?', [rawToken]);
+    let targetDb = ctx.db;
+    try {
+      const share = await ctx.masterDb.one<{ tenantId: string; tenant_id?: string }>(
+        `SELECT tenant_id FROM master_bill_shares WHERE LOWER(share_token) = LOWER(?) LIMIT 1`,
+        [rawToken]
+      );
+      const shareTid = share?.tenantId ?? share?.tenant_id;
+      if (shareTid) {
+        targetDb = await getTenantDb(shareTid, ctx.masterDb);
+      }
+    } catch {}
+
+    let inv = await targetDb.one('SELECT * FROM invoices WHERE share_token = ?', [rawToken]);
     if (!inv && rawToken.length >= 8) {
       // Fallback 1: Case-insensitive match (for mobile / URL auto-lowercasing)
-      inv = await ctx.db.one('SELECT * FROM invoices WHERE LOWER(share_token) = LOWER(?)', [rawToken]);
+      inv = await targetDb.one('SELECT * FROM invoices WHERE LOWER(share_token) = LOWER(?)', [rawToken]);
     }
     if (!inv && rawToken.length >= 8) {
       // Fallback 2: zero ('0') vs uppercase ('O') typo tolerance
       const alt1 = rawToken.replace(/0/g, 'O');
       const alt2 = rawToken.replace(/O/g, '0');
-      inv = await ctx.db.one('SELECT * FROM invoices WHERE share_token = ? OR share_token = ?', [alt1, alt2]);
+      inv = await targetDb.one('SELECT * FROM invoices WHERE share_token = ? OR share_token = ?', [alt1, alt2]);
     }
     if (!inv && rawToken.length >= 8) {
       // Fallback 3: 'c' vs 'o' typo tolerance (common font confusion in tokens)
       const alt3 = rawToken.replace(/o/g, 'c');
       const alt4 = rawToken.replace(/c/g, 'o');
-      inv = await ctx.db.one('SELECT * FROM invoices WHERE share_token = ? OR share_token = ?', [alt3, alt4]);
+      inv = await targetDb.one('SELECT * FROM invoices WHERE share_token = ? OR share_token = ?', [alt3, alt4]);
     }
     if (!inv) throw notFound('Bill not found or link has expired.');
 
-    const { printable, isWholesale, paper, shop } = await loadPrintableInvoice(ctx.db, inv.id, ctx.query.paper);
+    const { printable, isWholesale, paper, shop } = await loadPrintableInvoice(targetDb, inv.id, ctx.query.paper);
     const pdfBuffer = await generateInvoicePdf(printable);
     const safeNumber = (printable.number || 'INV').replace(/[^a-zA-Z0-9_-]/g, '_');
     const filename = isWholesale ? `Wholesale_Invoice_${safeNumber}.pdf` : `Bill_${safeNumber}.pdf`;

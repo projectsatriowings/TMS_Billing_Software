@@ -1,0 +1,1041 @@
+import { env } from '../env.ts';
+import { j, type DB, type Queryable } from '../db/index.ts';
+import { DEVELOPER_PLATFORM_TENANT_ID, syncUserToDirectory } from '../db/tenantManager.ts';
+import { hashPassword, newId } from '../security.ts';
+import { bad, forbidden, notFound } from '../http.ts';
+import {
+  computeEffectiveSubscriptionState,
+  DEFAULT_PLAN_DEFINITIONS,
+  normalizePlanFeatures,
+  type BillingCycle,
+  type CustomerSubscription,
+  type PaymentStatus,
+  type PlanLimits,
+  type SubscriptionHistoryEntry,
+  type SubscriptionPlan,
+  type SubscriptionStatus,
+} from '../../../shared/plans.ts';
+import { isNeonProvisioningConfigured } from './neonService.ts';
+import { provisionTenantDatabase } from './tenantProvisioningService.ts';
+
+const subCache = new Map<string, { sub: CustomerSubscription; ts: number }>();
+const SUB_CACHE_TTL_MS = 15_000;
+
+export function invalidateSubscriptionCache(tenantId: string) {
+  subCache.delete(tenantId);
+}
+
+function formatPlanRow(r: any): SubscriptionPlan {
+  return {
+    id: r.id,
+    code: String(r.code || '').toUpperCase(),
+    name: r.name,
+    description: r.description ?? '',
+    monthlyPriceMinor: Number(r.monthlyPriceMinor ?? r.monthly_price_minor ?? 0),
+    yearlyPriceMinor: Number(r.yearlyPriceMinor ?? r.yearly_price_minor ?? 0),
+    durationDays: Number(r.durationDays ?? r.duration_days ?? 30),
+    features: normalizePlanFeatures(r.features),
+    active: r.active !== false,
+    sortOrder: Number(r.sortOrder ?? r.sort_order ?? 0),
+    createdAt: r.createdAt ?? r.created_at,
+    updatedAt: r.updatedAt ?? r.updated_at,
+  };
+}
+
+function parseJsonObj(val: any): Record<string, any> {
+  if (!val) return {};
+  if (typeof val === 'string') {
+    try { return JSON.parse(val); } catch { return {}; }
+  }
+  return typeof val === 'object' ? val : {};
+}
+
+function formatHistoryRow(r: any): SubscriptionHistoryEntry {
+  return {
+    id: r.id,
+    subscriptionId: r.subscriptionId ?? r.subscription_id,
+    tenantId: r.tenantId ?? r.tenant_id,
+    customerUserId: r.customerUserId ?? r.customer_user_id ?? null,
+    action: r.action,
+    previousPlanId: r.previousPlanId ?? r.previous_plan_id ?? null,
+    newPlanId: r.newPlanId ?? r.new_plan_id ?? null,
+    previousPlanCode: r.previousPlanCode ?? r.previous_plan_code ?? null,
+    newPlanCode: r.newPlanCode ?? r.new_plan_code ?? null,
+    previousStatus: r.previousStatus ?? r.previous_status ?? null,
+    newStatus: r.newStatus ?? r.new_status ?? null,
+    billingCycle: r.billingCycle ?? r.billing_cycle ?? null,
+    amountMinor: Number(r.amountMinor ?? r.amount_minor ?? 0),
+    paymentStatus: r.paymentStatus ?? r.payment_status ?? 'paid',
+    paymentRef: r.paymentRef ?? r.payment_ref ?? null,
+    startDate: r.startDate ?? r.start_date ?? null,
+    expiryDate: r.expiryDate ?? r.expiry_date ?? null,
+    performedBy: r.performedBy ?? r.performed_by ?? null,
+    performedByName: r.performedByName ?? r.performed_by_name ?? null,
+    notes: r.notes ?? null,
+    createdAt: r.createdAt ?? r.created_at,
+    shopName: r.shopName ?? r.shop_name ?? null,
+    ownerName: r.ownerName ?? r.owner_name ?? null,
+  };
+}
+
+function formatSubscriptionRow(r: any, history?: SubscriptionHistoryEntry[]): CustomerSubscription {
+  const planFeatures = normalizePlanFeatures(r.planFeatures ?? r.plan_features ?? r.features);
+  const moduleOverrides = parseJsonObj(r.moduleOverrides ?? r.module_overrides);
+  const limitOverrides = parseJsonObj(r.limitOverrides ?? r.limit_overrides) as Partial<PlanLimits>;
+  const planCode = String(r.planCode ?? r.plan_code ?? r.subscriptionPlan ?? r.subscription_plan ?? 'STANDARD').toUpperCase();
+  const proStoreOption = r.proStoreOption ?? r.pro_store_option ?? null;
+  const startDate = r.startDate ?? r.start_date ?? new Date().toISOString();
+  const expiryDate = r.expiryDate ?? r.expiry_date ?? new Date(Date.now() + 30 * 86400_000).toISOString();
+  const status = (r.status || 'active') as SubscriptionStatus;
+  const paymentStatus = (r.paymentStatus ?? r.payment_status ?? 'paid') as PaymentStatus;
+
+  const computed = computeEffectiveSubscriptionState({
+    status,
+    paymentStatus,
+    expiryDate,
+    planFeatures,
+    proStoreOption: proStoreOption ? Number(proStoreOption) : null,
+    planCode,
+    moduleOverrides,
+    limitOverrides,
+  });
+
+  return {
+    id: r.id,
+    tenantId: r.tenantId ?? r.tenant_id,
+    customerUserId: r.customerUserId ?? r.customer_user_id ?? null,
+    planId: r.planId ?? r.plan_id,
+    planCode,
+    planName: r.planName ?? r.plan_name ?? planCode,
+    proStoreOption: proStoreOption ? Number(proStoreOption) : null,
+    requestedPlanId: r.requestedPlanId ?? r.requested_plan_id ?? null,
+    requestedPlanCode: r.requestedPlanCode ?? r.requested_plan_code ?? null,
+    requestedProStoreOption: r.requestedProStoreOption ?? r.requested_pro_store_option ?? null,
+    requestedBillingCycle: r.requestedBillingCycle ?? r.requested_billing_cycle ?? null,
+    billingCycle: (r.billingCycle ?? r.billing_cycle ?? 'monthly') as BillingCycle,
+    startDate,
+    expiryDate,
+    status,
+    paymentStatus,
+    paymentAmountMinor: Number(r.paymentAmountMinor ?? r.payment_amount_minor ?? 0),
+    paymentRef: r.paymentRef ?? r.payment_ref ?? null,
+    moduleOverrides,
+    limitOverrides,
+    effectiveFeatures: computed.effectiveFeatures,
+    effectiveLimits: computed.effectiveLimits,
+    isExpired: computed.isExpired,
+    isAccessGranted: computed.isAccessGranted,
+    remainingDays: computed.remainingDays,
+    activatedBy: r.activatedBy ?? r.activated_by ?? null,
+    activatedByName: r.activatedByName ?? r.activated_by_name ?? null,
+    activatedAt: r.activatedAt ?? r.activated_at ?? null,
+    notes: r.notes ?? null,
+    createdAt: r.createdAt ?? r.created_at,
+    updatedAt: r.updatedAt ?? r.updated_at,
+    shopName: r.shopName ?? r.shop_name ?? r.tenantName ?? r.tenant_name ?? undefined,
+    ownerName: r.ownerName ?? r.owner_name ?? undefined,
+    email: r.email ?? r.ownerEmail ?? r.owner_email ?? undefined,
+    phone: r.phone ?? r.mobileNumber ?? r.mobile_number ?? undefined,
+    businessType: r.businessType ?? r.business_type ?? undefined,
+    gstin: r.gstin ?? null,
+    stateCode: r.stateCode ?? r.state_code ?? undefined,
+    databaseName: r.databaseName ?? r.database_name ?? null,
+    databaseHost: r.databaseHost ?? r.database_host ?? null,
+    provisioningStatus: r.provisioningStatus ?? r.provisioning_status ?? null,
+    provisioningError: r.provisioningError ?? r.provisioning_error ?? null,
+    provisionedAt: r.provisionedAt ?? r.provisioned_at ?? null,
+    branchCount: r.branchCount !== undefined ? Number(r.branchCount) : undefined,
+    userCount: r.userCount !== undefined ? Number(r.userCount) : undefined,
+    history,
+  };
+}
+
+export async function ensureDefaultPlans(db: Queryable): Promise<void> {
+  for (const p of DEFAULT_PLAN_DEFINITIONS) {
+    await db.exec(
+      `INSERT INTO subscription_plans
+        (id, code, name, description, monthly_price_minor, yearly_price_minor, duration_days, features, active, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, TRUE, ?)
+       ON CONFLICT (code) DO NOTHING`,
+      [p.id, p.code, p.name, p.description, p.monthlyPriceMinor, p.yearlyPriceMinor, p.durationDays, j(p.features), p.sortOrder]
+    );
+    // Upgrade legacy flat-shape plans (missing .modules / .limits) to structured DEFAULT_PLAN_DEFINITIONS
+    const existing = await db.one<{ id: string; features: any }>(
+      `SELECT id, features FROM subscription_plans WHERE upper(code) = upper(?) LIMIT 1`,
+      [p.code]
+    );
+    if (existing) {
+      const f = parseJsonObj(existing.features);
+      if (!f.modules || !f.limits || typeof f.modules.dashboard !== 'boolean') {
+        const mergedFeatures = {
+          modules: { ...p.features.modules },
+          limits: f.limits ? { ...p.features.limits, ...f.limits } : p.features.limits,
+        };
+        await db.exec(
+          `UPDATE subscription_plans SET features = ?::jsonb, updated_at = now() WHERE id = ?`,
+          [j(mergedFeatures), existing.id]
+        );
+      }
+    }
+  }
+}
+
+export async function ensureDeveloperPlatformAccount(db: DB): Promise<void> {
+  const devEmail = String(env.developerEmail || 'developer@billing.local').trim().toLowerCase();
+  const devPassword = String(env.developerPassword || 'Password123!');
+
+  await db.exec(
+    `INSERT INTO tenants (id, name, shop_name, owner_name, email, owner_email, business_type, subscription_plan, subscription_status, payment_status, provisioning_status)
+     VALUES (?, 'A2Z Billing SaaS', 'Developer Portal', 'Developer Admin', ?, ?, 'retail', 'PREMIUM', 'active', 'waived', 'master')
+     ON CONFLICT (id) DO NOTHING`,
+    [DEVELOPER_PLATFORM_TENANT_ID, devEmail, devEmail]
+  ).catch(() => {});
+
+  let existingDev = await db.one<{ id: string; email: string; username: string | null }>(
+    "SELECT id, email, username FROM users WHERE role = 'developer' OR lower(email) = ? LIMIT 1",
+    [devEmail]
+  );
+
+  if (!existingDev) {
+    const pwHash = hashPassword(devPassword);
+    await db.exec(
+      `INSERT INTO users (id, tenant_id, name, email, username, password_hash, role, active, status)
+       VALUES ('u_platform_developer', ?, 'Developer Admin', ?, 'developer', ?, 'developer', TRUE, 'ACTIVE')
+       ON CONFLICT (id) DO NOTHING`,
+      [DEVELOPER_PLATFORM_TENANT_ID, devEmail, pwHash]
+    );
+    existingDev = { id: 'u_platform_developer', email: devEmail, username: 'developer' };
+  }
+
+  await syncUserToDirectory(db, {
+    tenantId: DEVELOPER_PLATFORM_TENANT_ID,
+    userId: existingDev.id,
+    email: existingDev.email,
+    username: existingDev.username || 'developer',
+    employeeCode: existingDev.id,
+    role: 'developer',
+    active: true,
+  });
+}
+
+async function resolvePlan(db: Queryable, planIdOrCode?: string | null): Promise<any> {
+  await ensureDefaultPlans(db);
+  const key = String(planIdOrCode || 'STANDARD').trim();
+  const row = await db.one(
+    `SELECT * FROM subscription_plans WHERE id = ? OR upper(code) = upper(?) LIMIT 1`,
+    [key, key]
+  );
+  if (row) return row;
+  return db.one(`SELECT * FROM subscription_plans ORDER BY sort_order ASC LIMIT 1`);
+}
+
+export async function ensureTenantSubscriptionRow(
+  db: Queryable,
+  tenantId: string,
+  opts: {
+    customerUserId?: string | null;
+    activatedBy?: string | null;
+    activatedByName?: string | null;
+    defaultPlanCode?: string;
+    proStoreOption?: number | null;
+    status?: SubscriptionStatus;
+    paymentStatus?: PaymentStatus;
+    billingCycle?: BillingCycle;
+    days?: number;
+    amountMinor?: number;
+    paymentRef?: string | null;
+    notes?: string | null;
+  } = {}
+): Promise<any> {
+  const existing = await db.one(`SELECT * FROM customer_subscriptions WHERE tenant_id = ? LIMIT 1`, [tenantId]);
+  if (existing) return existing;
+
+  const plan = await resolvePlan(db, opts.defaultPlanCode || 'STANDARD');
+  const subId = newId('sub');
+  const days = opts.days ?? Number(plan.durationDays ?? plan.duration_days ?? 30);
+  const start = new Date();
+  const expiry = new Date(start.getTime() + days * 86400_000);
+  const status = opts.status || 'pending_payment';
+  const paymentStatus =
+    opts.paymentStatus ||
+    (status === 'trial'
+      ? 'trial'
+      : status === 'active'
+        ? 'paid'
+        : 'pending');
+  const billingCycle = opts.billingCycle || 'monthly';
+  const proStoreOption = String(plan.code).toUpperCase() === 'PRO' ? (opts.proStoreOption === 5 ? 5 : 3) : null;
+
+  await db.exec(
+    `INSERT INTO customer_subscriptions
+      (id, tenant_id, customer_user_id, plan_id, pro_store_option, billing_cycle, start_date, expiry_date, status, payment_status, payment_amount_minor, payment_ref, activated_by, activated_by_name, activated_at, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      subId,
+      tenantId,
+      opts.customerUserId ?? null,
+      plan.id,
+      proStoreOption,
+      billingCycle,
+      start.toISOString(),
+      expiry.toISOString(),
+      status,
+      paymentStatus,
+      opts.amountMinor ?? 0,
+      opts.paymentRef ?? null,
+      opts.activatedBy ?? null,
+      opts.activatedByName ?? null,
+      paymentStatus === 'paid' ? start.toISOString() : null,
+      opts.notes ?? null,
+    ]
+  );
+
+  await db.exec(
+    `INSERT INTO subscription_history
+      (id, subscription_id, tenant_id, customer_user_id, action, new_plan_id, new_status, billing_cycle, amount_minor, payment_status, payment_ref, start_date, expiry_date, performed_by, performed_by_name, notes)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      newId('subh'),
+      subId,
+      tenantId,
+      opts.customerUserId ?? null,
+      status === 'trial' ? 'trial_started' : status === 'pending_payment' ? 'registered_pending_payment' : 'subscription_created',
+      plan.id,
+      status,
+      billingCycle,
+      opts.amountMinor ?? 0,
+      paymentStatus,
+      opts.paymentRef ?? null,
+      start.toISOString(),
+      expiry.toISOString(),
+      opts.activatedBy ?? null,
+      opts.activatedByName ?? null,
+      opts.notes ?? null,
+    ]
+  );
+
+  return db.one(`SELECT * FROM customer_subscriptions WHERE id = ?`, [subId]);
+}
+
+export async function listPlans(db: DB, includeInactive = false): Promise<SubscriptionPlan[]> {
+  await ensureDefaultPlans(db);
+  const rows = await db.query(
+    `SELECT * FROM subscription_plans ${includeInactive ? '' : 'WHERE active = TRUE'} ORDER BY sort_order ASC, created_at ASC`
+  );
+  return rows.map(formatPlanRow);
+}
+
+export async function createPlan(db: DB, _ctx: any, body: any): Promise<SubscriptionPlan> {
+  const code = String(body.code || '').trim().toUpperCase();
+  const name = String(body.name || '').trim();
+  if (!code || !name) throw bad('Plan code and name are required.', 'VALIDATION');
+  const features = normalizePlanFeatures(body.features);
+  const id = body.id ? String(body.id) : `plan_${code.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`;
+  await db.exec(
+    `INSERT INTO subscription_plans
+      (id, code, name, description, monthly_price_minor, yearly_price_minor, duration_days, features, active, sort_order)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, ?, ?)`,
+    [
+      id,
+      code,
+      name,
+      String(body.description || ''),
+      Math.max(0, Number(body.monthlyPriceMinor ?? 0)),
+      Math.max(0, Number(body.yearlyPriceMinor ?? 0)),
+      Math.max(1, Number(body.durationDays ?? 30)),
+      j(features),
+      body.active !== false,
+      Number(body.sortOrder ?? 10),
+    ]
+  );
+  subCache.clear();
+  const created = await db.one(`SELECT * FROM subscription_plans WHERE id = ?`, [id]);
+  return formatPlanRow(created);
+}
+
+export async function updatePlan(db: DB, _ctx: any, idOrCode: string, body: any): Promise<SubscriptionPlan> {
+  const existing = await db.one(
+    `SELECT * FROM subscription_plans WHERE id = ? OR upper(code) = upper(?) LIMIT 1`,
+    [idOrCode, idOrCode]
+  );
+  if (!existing) throw notFound('Subscription plan');
+
+  const currentFeatures = normalizePlanFeatures(existing.features);
+  const nextFeatures = body.features ? normalizePlanFeatures(body.features) : currentFeatures;
+  const nextName = body.name !== undefined ? String(body.name).trim() : existing.name;
+  const nextDesc = body.description !== undefined ? String(body.description) : existing.description;
+  const nextMonthly = body.monthlyPriceMinor !== undefined ? Math.max(0, Number(body.monthlyPriceMinor)) : Number(existing.monthlyPriceMinor ?? existing.monthly_price_minor ?? 0);
+  const nextYearly = body.yearlyPriceMinor !== undefined ? Math.max(0, Number(body.yearlyPriceMinor)) : Number(existing.yearlyPriceMinor ?? existing.yearly_price_minor ?? 0);
+  const nextDuration = body.durationDays !== undefined ? Math.max(1, Number(body.durationDays)) : Number(existing.durationDays ?? existing.duration_days ?? 30);
+  const nextActive = body.active !== undefined ? Boolean(body.active) : existing.active !== false;
+  const nextSort = body.sortOrder !== undefined ? Number(body.sortOrder) : Number(existing.sortOrder ?? existing.sort_order ?? 0);
+
+  await db.exec(
+    `UPDATE subscription_plans
+     SET name = ?, description = ?, monthly_price_minor = ?, yearly_price_minor = ?,
+         duration_days = ?, features = ?::jsonb, active = ?, sort_order = ?, updated_at = now()
+     WHERE id = ?`,
+    [nextName, nextDesc, nextMonthly, nextYearly, nextDuration, j(nextFeatures), nextActive, nextSort, existing.id]
+  );
+  subCache.clear();
+  const updated = await db.one(`SELECT * FROM subscription_plans WHERE id = ?`, [existing.id]);
+  return formatPlanRow(updated);
+}
+
+async function syncExpiredSubscriptions(masterDb: DB, tenantId?: string): Promise<void> {
+  const candidates = await masterDb.query<any>(
+    `SELECT id, tenant_id, customer_user_id, plan_id, status, payment_status, billing_cycle,
+            payment_amount_minor, payment_ref, start_date, expiry_date
+     FROM customer_subscriptions
+     WHERE (? = '' OR tenant_id = ?)
+       AND status IN ('trial', 'active', 'payment_verified', 'provisioning')
+       AND expiry_date IS NOT NULL
+       AND expiry_date < now()`,
+    [tenantId || '', tenantId || '']
+  );
+
+  if (!candidates.length) return;
+
+  for (const row of candidates) {
+    const tId = String(row.tenantId ?? row.tenant_id);
+    const prevStatus = String(row.status);
+    const payStatus = String(row.paymentStatus ?? row.payment_status ?? 'pending');
+    const isTrial = prevStatus === 'trial' || payStatus === 'trial';
+
+    await masterDb.tx(async (q) => {
+      const updated = await q.one<{ id: string }>(
+        `UPDATE customer_subscriptions
+         SET status = 'expired', updated_at = now()
+         WHERE id = ?
+           AND status IN ('trial', 'active', 'payment_verified', 'provisioning')
+         RETURNING id`,
+        [row.id]
+      );
+      if (!updated) return;
+
+      // Preserve payment_status as-is (e.g. 'trial' remains 'trial', never auto-changed to 'paid')
+      await q.exec(
+        `UPDATE tenants
+         SET subscription_status = 'expired', updated_at = now()
+         WHERE id = ?`,
+        [tId]
+      );
+
+      await q.exec(
+        `INSERT INTO subscription_history
+          (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+           previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+           start_date, expiry_date, performed_by_name, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'expired', ?, ?, ?, ?, ?, ?, 'System', ?)`,
+        [
+          newId('subh'),
+          row.id,
+          tId,
+          row.customerUserId ?? row.customer_user_id ?? null,
+          isTrial ? 'trial_expired' : 'subscription_expired',
+          row.planId ?? row.plan_id,
+          row.planId ?? row.plan_id,
+          prevStatus,
+          row.billingCycle ?? row.billing_cycle ?? 'monthly',
+          Number(row.paymentAmountMinor ?? row.payment_amount_minor ?? 0),
+          payStatus,
+          row.paymentRef ?? row.payment_ref ?? null,
+          row.startDate ?? row.start_date ?? null,
+          row.expiryDate ?? row.expiry_date ?? null,
+          isTrial
+            ? 'Trial period ended automatically without paid activation'
+            : 'Subscription period expired automatically',
+        ]
+      );
+    });
+
+    subCache.delete(tId);
+  }
+}
+
+export async function getTenantSubscription(
+  masterDb: DB,
+  tenantId: string,
+  opts: { skipCache?: boolean; includeHistory?: boolean } = {}
+): Promise<CustomerSubscription> {
+  if (!opts.skipCache && !opts.includeHistory) {
+    const cached = subCache.get(tenantId);
+    if (cached && Date.now() - cached.ts < SUB_CACHE_TTL_MS) {
+      const expMs = cached.sub.expiryDate ? new Date(cached.sub.expiryDate).getTime() : 0;
+      const shouldExpireNow =
+        expMs > 0 &&
+        expMs < Date.now() &&
+        (cached.sub.status === 'trial' ||
+          cached.sub.status === 'active' ||
+          cached.sub.status === 'payment_verified' ||
+          cached.sub.status === 'provisioning');
+      if (!shouldExpireNow) {
+        return cached.sub;
+      }
+      subCache.delete(tenantId);
+    }
+  }
+
+  await ensureDefaultPlans(masterDb);
+  await syncExpiredSubscriptions(masterDb, tenantId);
+
+  const querySql = `
+    SELECT cs.*,
+           sp.code AS plan_code, sp.name AS plan_name, sp.features AS plan_features,
+           rp.code AS requested_plan_code,
+           t.name AS tenant_name, t.shop_name, t.owner_name, COALESCE(t.email, t.owner_email) AS email,
+           COALESCE(t.mobile_number, t.phone) AS phone, t.business_type, t.gstin, t.state_code,
+           t.database_name, t.database_host, t.provisioning_status, t.provisioning_error, t.provisioned_at
+    FROM customer_subscriptions cs
+    JOIN subscription_plans sp ON sp.id = cs.plan_id
+    LEFT JOIN subscription_plans rp ON rp.id = cs.requested_plan_id
+    JOIN tenants t ON t.id = cs.tenant_id
+    WHERE cs.tenant_id = ?
+    LIMIT 1`;
+
+  let row = await masterDb.one(querySql, [tenantId]);
+  if (!row) {
+    const tenant = await masterDb.one(`SELECT * FROM tenants WHERE id = ?`, [tenantId]);
+    if (!tenant) throw notFound('Tenant');
+    await ensureTenantSubscriptionRow(masterDb, tenantId, {
+      defaultPlanCode: tenant.subscriptionPlan ?? tenant.subscription_plan ?? 'STANDARD',
+      proStoreOption: tenant.proStoreOption ?? tenant.pro_store_option ?? null,
+      status: (tenant.subscriptionStatus ?? tenant.subscription_status ?? 'active') as SubscriptionStatus,
+      paymentStatus: (tenant.paymentStatus ?? tenant.payment_status ?? 'paid') as PaymentStatus,
+    });
+    row = await masterDb.one(querySql, [tenantId]);
+  }
+
+  let history: SubscriptionHistoryEntry[] | undefined;
+  if (opts.includeHistory) {
+    const hRows = await masterDb.query(
+      `SELECT sh.*, p1.code AS previous_plan_code, p2.code AS new_plan_code
+       FROM subscription_history sh
+       LEFT JOIN subscription_plans p1 ON p1.id = sh.previous_plan_id
+       LEFT JOIN subscription_plans p2 ON p2.id = sh.new_plan_id
+       WHERE sh.tenant_id = ?
+       ORDER BY sh.created_at DESC
+       LIMIT 50`,
+      [tenantId]
+    );
+    history = hRows.map(formatHistoryRow);
+  }
+
+  const formatted = formatSubscriptionRow(row, history);
+  if (!opts.includeHistory) {
+    subCache.set(tenantId, { sub: formatted, ts: Date.now() });
+  }
+  return formatted;
+}
+
+export async function listAllCustomerSubscriptions(
+  masterDb: DB,
+  filters: { search?: string; plan?: string; status?: string; paymentStatus?: string } = {}
+): Promise<CustomerSubscription[]> {
+  await ensureDefaultPlans(masterDb);
+  await syncExpiredSubscriptions(masterDb);
+
+  // Ensure every non-developer tenant has a subscription row
+  const missingTenants = await masterDb.query<any>(
+    `SELECT t.id, t.subscription_plan, t.pro_store_option, t.subscription_status, t.payment_status
+     FROM tenants t
+     LEFT JOIN customer_subscriptions cs ON cs.tenant_id = t.id
+     WHERE t.id <> ? AND cs.id IS NULL`,
+    [DEVELOPER_PLATFORM_TENANT_ID]
+  );
+  for (const mt of missingTenants) {
+    await ensureTenantSubscriptionRow(masterDb, mt.id, {
+      defaultPlanCode: mt.subscriptionPlan ?? mt.subscription_plan ?? 'STANDARD',
+      proStoreOption: mt.proStoreOption ?? mt.pro_store_option ?? null,
+      status: (mt.subscriptionStatus ?? mt.subscription_status ?? 'active') as SubscriptionStatus,
+      paymentStatus: (mt.paymentStatus ?? mt.payment_status ?? 'paid') as PaymentStatus,
+    });
+  }
+
+  const rows = await masterDb.query(
+    `SELECT cs.*,
+            sp.code AS plan_code, sp.name AS plan_name, sp.features AS plan_features,
+            rp.code AS requested_plan_code,
+            t.name AS tenant_name, t.shop_name, t.owner_name, COALESCE(t.email, t.owner_email) AS email,
+            COALESCE(t.mobile_number, t.phone) AS phone, t.business_type, t.gstin, t.state_code,
+            t.database_name, t.database_host, t.provisioning_status, t.provisioning_error, t.provisioned_at,
+            (SELECT COUNT(*)::int FROM branches b WHERE b.tenant_id = t.id) AS branch_count,
+            (SELECT COUNT(*)::int FROM users u WHERE u.tenant_id = t.id AND u.deleted_at IS NULL) AS user_count
+     FROM customer_subscriptions cs
+     JOIN subscription_plans sp ON sp.id = cs.plan_id
+     LEFT JOIN subscription_plans rp ON rp.id = cs.requested_plan_id
+     JOIN tenants t ON t.id = cs.tenant_id
+     WHERE t.id <> ?
+     ORDER BY cs.created_at DESC`,
+    [DEVELOPER_PLATFORM_TENANT_ID]
+  );
+
+  let items = rows.map((r) => formatSubscriptionRow(r));
+
+  if (filters.plan && filters.plan !== 'ALL') {
+    const p = filters.plan.toUpperCase();
+    items = items.filter((i) => i.planCode === p);
+  }
+  if (filters.status && filters.status !== 'ALL') {
+    const s = filters.status.toLowerCase();
+    items = items.filter((i) => i.status === s);
+  }
+  if (filters.paymentStatus && filters.paymentStatus !== 'ALL') {
+    const ps = filters.paymentStatus.toLowerCase();
+    items = items.filter((i) => i.paymentStatus === ps);
+  }
+  if (filters.search && filters.search.trim()) {
+    const q = filters.search.trim().toLowerCase();
+    items = items.filter(
+      (i) =>
+        (i.shopName || '').toLowerCase().includes(q) ||
+        (i.ownerName || '').toLowerCase().includes(q) ||
+        (i.email || '').toLowerCase().includes(q) ||
+        (i.phone || '').toLowerCase().includes(q) ||
+        (i.planCode || '').toLowerCase().includes(q) ||
+        (i.tenantId || '').toLowerCase().includes(q)
+    );
+  }
+
+  return items;
+}
+
+export async function listSubscriptionHistory(
+  masterDb: DB,
+  filters: { tenantId?: string; search?: string; action?: string; paymentStatus?: string } = {}
+): Promise<SubscriptionHistoryEntry[]> {
+  const rows = await masterDb.query(
+    `SELECT sh.*,
+            p1.code AS previous_plan_code, p2.code AS new_plan_code,
+            COALESCE(t.shop_name, t.name) AS shop_name, t.owner_name
+     FROM subscription_history sh
+     LEFT JOIN subscription_plans p1 ON p1.id = sh.previous_plan_id
+     LEFT JOIN subscription_plans p2 ON p2.id = sh.new_plan_id
+     LEFT JOIN tenants t ON t.id = sh.tenant_id
+     WHERE (? = '' OR sh.tenant_id = ?)
+     ORDER BY sh.created_at DESC
+     LIMIT 250`,
+    [filters.tenantId || '', filters.tenantId || '']
+  );
+
+  let list = rows.map(formatHistoryRow);
+  if (filters.action && filters.action !== 'ALL') {
+    list = list.filter((h) => h.action === filters.action);
+  }
+  if (filters.paymentStatus && filters.paymentStatus !== 'ALL') {
+    list = list.filter((h) => h.paymentStatus === filters.paymentStatus);
+  }
+  if (filters.search && filters.search.trim()) {
+    const q = filters.search.trim().toLowerCase();
+    list = list.filter(
+      (h) =>
+        (h.shopName || '').toLowerCase().includes(q) ||
+        (h.ownerName || '').toLowerCase().includes(q) ||
+        (h.paymentRef || '').toLowerCase().includes(q) ||
+        (h.notes || '').toLowerCase().includes(q) ||
+        (h.action || '').toLowerCase().includes(q)
+    );
+  }
+  return list;
+}
+
+export async function manageCustomerSubscription(
+  masterDb: DB,
+  ctx: any,
+  tenantId: string,
+  body: any
+): Promise<CustomerSubscription> {
+  const existing = await getTenantSubscription(masterDb, tenantId, { skipCache: true });
+  const plan = body.planId || body.planCode ? await resolvePlan(masterDb, body.planId || body.planCode) : await resolvePlan(masterDb, existing.planId);
+  const planCode = String(plan.code).toUpperCase();
+  const proStoreOption =
+    planCode === 'PRO'
+      ? Number(body.proStoreOption ?? existing.proStoreOption ?? 3) === 5
+        ? 5
+        : 3
+      : null;
+
+  const billingCycle = (body.billingCycle || existing.billingCycle || 'monthly') as BillingCycle;
+  const startDate = body.startDate ? new Date(body.startDate).toISOString() : existing.startDate;
+  const defaultDays = billingCycle === 'yearly' ? 365 : Number(plan.durationDays ?? plan.duration_days ?? 30);
+  const expiryDate = body.expiryDate
+    ? new Date(body.expiryDate).toISOString()
+    : new Date(new Date(startDate).getTime() + defaultDays * 86400_000).toISOString();
+
+  const nextPaymentStatus = (body.paymentStatus || existing.paymentStatus || 'pending') as PaymentStatus;
+  let nextStatus = (body.status || existing.status) as SubscriptionStatus;
+  const expiryMs = new Date(expiryDate).getTime();
+  const isExpiryPast = Number.isFinite(expiryMs) && expiryMs < Date.now();
+
+  if (!body.status) {
+    if (nextPaymentStatus === 'paid' || nextPaymentStatus === 'waived') {
+      nextStatus = isExpiryPast ? 'expired' : 'active';
+    } else if (nextPaymentStatus === 'trial') {
+      nextStatus = isExpiryPast ? 'expired' : 'trial';
+    } else if (nextPaymentStatus === 'failed') {
+      nextStatus = 'pending_payment';
+    } else {
+      nextStatus = 'pending_payment';
+    }
+  } else if (isExpiryPast && (nextStatus === 'trial' || nextStatus === 'active')) {
+    nextStatus = 'expired';
+  }
+
+  const amountMinor = body.paymentAmountMinor !== undefined ? Math.max(0, Number(body.paymentAmountMinor)) : Number(existing.paymentAmountMinor ?? 0);
+  const paymentRef = body.paymentRef !== undefined ? (body.paymentRef ? String(body.paymentRef).trim() : null) : existing.paymentRef ?? null;
+  const notes = body.notes !== undefined ? (body.notes ? String(body.notes).trim() : null) : existing.notes ?? null;
+  const actorId = ctx?.user?.id ?? null;
+  const actorName = ctx?.user?.name ?? 'Developer';
+
+  const action =
+    body.action ||
+    (nextStatus === 'suspended'
+      ? 'subscription_suspended'
+      : nextStatus === 'expired'
+        ? nextPaymentStatus === 'trial'
+          ? 'trial_expired'
+          : 'subscription_expired'
+        : nextStatus === 'trial'
+          ? 'trial_updated'
+          : nextPaymentStatus === 'paid'
+            ? 'payment_verified_activated'
+            : 'subscription_updated');
+
+  const clearRequested = nextPaymentStatus === 'paid' || nextPaymentStatus === 'waived' || nextStatus === 'active';
+
+  await masterDb.tx(async (q) => {
+    await q.exec(
+      `UPDATE customer_subscriptions
+       SET plan_id = ?, pro_store_option = ?, billing_cycle = ?, start_date = ?, expiry_date = ?,
+           status = ?, payment_status = ?, payment_amount_minor = ?, payment_ref = ?,
+           requested_plan_id = CASE WHEN ? THEN NULL ELSE requested_plan_id END,
+           requested_pro_store_option = CASE WHEN ? THEN NULL ELSE requested_pro_store_option END,
+           requested_billing_cycle = CASE WHEN ? THEN NULL ELSE requested_billing_cycle END,
+           activated_by = CASE WHEN ? THEN ? ELSE activated_by END,
+           activated_by_name = CASE WHEN ? THEN ? ELSE activated_by_name END,
+           activated_at = CASE WHEN ? THEN now() ELSE activated_at END,
+           notes = ?, updated_at = now()
+       WHERE tenant_id = ?`,
+      [
+        plan.id,
+        proStoreOption,
+        billingCycle,
+        startDate,
+        expiryDate,
+        nextStatus,
+        nextPaymentStatus,
+        amountMinor,
+        paymentRef,
+        clearRequested,
+        clearRequested,
+        clearRequested,
+        nextPaymentStatus === 'paid',
+        actorId,
+        nextPaymentStatus === 'paid',
+        actorName,
+        nextPaymentStatus === 'paid',
+        notes,
+        tenantId,
+      ]
+    );
+
+    await q.exec(
+      `UPDATE tenants
+       SET plan = ?, subscription_plan = ?, pro_store_option = ?,
+           subscription_status = ?, payment_status = ?, updated_at = now()
+       WHERE id = ?`,
+      [planCode.toLowerCase(), planCode, proStoreOption, nextStatus, nextPaymentStatus, tenantId]
+    );
+
+    await q.exec(
+      `INSERT INTO subscription_history
+        (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id, previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref, start_date, expiry_date, performed_by, performed_by_name, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        newId('subh'),
+        existing.id,
+        tenantId,
+        existing.customerUserId ?? null,
+        action,
+        existing.planId,
+        plan.id,
+        existing.status,
+        nextStatus,
+        billingCycle,
+        amountMinor,
+        nextPaymentStatus,
+        paymentRef,
+        startDate,
+        expiryDate,
+        actorId,
+        actorName,
+        notes,
+      ]
+    );
+  });
+
+  // Trigger automated Neon DB provisioning in background when payment is verified/paid so API responds promptly
+  if (nextPaymentStatus === 'paid' && isNeonProvisioningConfigured()) {
+    void provisionTenantDatabase(masterDb, tenantId, {
+      actorId: actorId ?? undefined,
+      actorName,
+    })
+      .then(() => invalidateSubscriptionCache(tenantId))
+      .catch((err) => {
+        console.error('[Provisioning] Auto-provision on activation failed:', err?.message);
+      });
+  }
+
+  invalidateSubscriptionCache(tenantId);
+  return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
+}
+
+export async function updateCustomerModuleOverrides(
+  masterDb: DB,
+  ctx: any,
+  tenantId: string,
+  body: any
+): Promise<CustomerSubscription> {
+  const existing = await getTenantSubscription(masterDb, tenantId, { skipCache: true });
+
+  const moduleOverrides: Record<string, boolean> = body.resetToDefaults
+    ? {}
+    : body.moduleOverrides && typeof body.moduleOverrides === 'object'
+      ? body.moduleOverrides
+      : existing.moduleOverrides || {};
+
+  const limitOverrides: Partial<PlanLimits> = body.resetToDefaults
+    ? {}
+    : body.limitOverrides && typeof body.limitOverrides === 'object'
+      ? body.limitOverrides
+      : existing.limitOverrides || {};
+
+  await masterDb.tx(async (q) => {
+    await q.exec(
+      `UPDATE customer_subscriptions
+       SET module_overrides = ?::jsonb, limit_overrides = ?::jsonb, updated_at = now()
+       WHERE tenant_id = ?`,
+      [j(moduleOverrides), j(limitOverrides), tenantId]
+    );
+
+    await q.exec(
+      `INSERT INTO subscription_history
+        (id, subscription_id, tenant_id, action, previous_plan_id, new_plan_id, previous_status, new_status, payment_status, performed_by, performed_by_name, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        newId('subh'),
+        existing.id,
+        tenantId,
+        body.resetToDefaults ? 'module_overrides_reset' : 'module_overrides_updated',
+        existing.planId,
+        existing.planId,
+        existing.status,
+        existing.status,
+        existing.paymentStatus,
+        ctx?.user?.id ?? null,
+        ctx?.user?.name ?? 'Developer',
+        body.notes ? String(body.notes) : 'Updated per-customer feature overrides',
+      ]
+    );
+  });
+
+  invalidateSubscriptionCache(tenantId);
+  return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
+}
+
+export async function requestCustomerPlanChange(
+  masterDb: DB,
+  ctx: any,
+  tenantId: string,
+  body: any
+): Promise<CustomerSubscription> {
+  const existing = await getTenantSubscription(masterDb, tenantId, { skipCache: true });
+  const requestedPlan = await resolvePlan(masterDb, body.planId || body.planCode || existing.planId);
+  const reqCode = String(requestedPlan.code).toUpperCase();
+  const reqProStores = reqCode === 'PRO' ? (Number(body.proStoreOption) === 5 ? 5 : 3) : null;
+  const reqCycle = (body.billingCycle || 'monthly') as BillingCycle;
+  const paymentRef = body.paymentRef ? String(body.paymentRef).trim() : null;
+  const notes = body.notes ? String(body.notes).trim() : `Customer requested ${reqCode} (${reqCycle}) renewal/upgrade`;
+
+  // Preserve current live access while recording pending upgrade/renewal request
+  await masterDb.tx(async (q) => {
+    await q.exec(
+      `UPDATE customer_subscriptions
+       SET requested_plan_id = ?, requested_pro_store_option = ?, requested_billing_cycle = ?,
+           payment_ref = COALESCE(?, payment_ref), updated_at = now()
+       WHERE tenant_id = ?`,
+      [requestedPlan.id, reqProStores, reqCycle, paymentRef, tenantId]
+    );
+
+    await q.exec(
+      `INSERT INTO subscription_history
+        (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id, previous_status, new_status, billing_cycle, payment_status, payment_ref, performed_by, performed_by_name, notes)
+       VALUES (?, ?, ?, ?, 'renewal_upgrade_requested', ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
+      [
+        newId('subh'),
+        existing.id,
+        tenantId,
+        ctx?.user?.id ?? null,
+        existing.planId,
+        requestedPlan.id,
+        existing.status,
+        existing.status,
+        reqCycle,
+        paymentRef,
+        ctx?.user?.id ?? null,
+        ctx?.user?.name ?? 'Customer Owner',
+        notes,
+      ]
+    );
+  });
+
+  invalidateSubscriptionCache(tenantId);
+  return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
+}
+
+export type TenantCapacityKind = 'branch' | 'manager' | 'cashier' | 'counter' | 'product';
+
+export async function assertTenantCapacity(
+  masterDb: DB,
+  tenantDb: DB,
+  tenantId: string,
+  kind: TenantCapacityKind,
+  opts: { branchId?: string | null; branchCode?: string | null; increment?: number } = {}
+): Promise<void> {
+  if (!tenantId || tenantId === DEVELOPER_PLATFORM_TENANT_ID) return;
+  const sub = await getTenantSubscription(masterDb, tenantId);
+  const inc = Math.max(1, opts.increment ?? 1);
+
+  if (!sub.isAccessGranted) {
+    throw forbidden(
+      sub.isExpired
+        ? 'Your plan or trial has expired. Please upgrade or renew your subscription.'
+        : 'Your subscription is awaiting activation. Please check My Subscription.',
+      'SUBSCRIPTION_REQUIRED'
+    );
+  }
+
+  if (kind === 'branch') {
+    const countRow = await tenantDb.one<{ c: number }>(
+      `SELECT COUNT(*)::int AS c FROM branches WHERE tenant_id = ? AND deleted_at IS NULL`,
+      [tenantId]
+    );
+    const current = Number(countRow?.c ?? 0);
+    if (!sub.effectiveFeatures.multi_branch && current >= 1) {
+      throw forbidden(
+        'Multi-Branch Access is not enabled on your plan. Upgrade Plan to create additional branches.',
+        'PLAN_UPGRADE_REQUIRED'
+      );
+    }
+    const maxBranches = Number(sub.effectiveLimits.maxBranches ?? 1);
+    if (maxBranches < 999 && current + inc > maxBranches) {
+      throw forbidden(
+        `Branch limit reached (${current}/${maxBranches}). Upgrade Plan to add more branches.`,
+        'PLAN_LIMIT_REACHED'
+      );
+    }
+    return;
+  }
+
+  if (kind === 'manager') {
+    if (!sub.effectiveFeatures.multi_branch) {
+      throw forbidden(
+        'Multi-Branch Access is required to create Store Managers. Upgrade Plan to unlock Store Managers.',
+        'PLAN_UPGRADE_REQUIRED'
+      );
+    }
+    const maxManagers = Number(sub.effectiveLimits.maxManagers ?? 1);
+    if (maxManagers < 999) {
+      const countRow = await tenantDb.one<{ c: number }>(
+        `SELECT COUNT(*)::int AS c FROM users WHERE tenant_id = ? AND role = 'manager' AND deleted_at IS NULL`,
+        [tenantId]
+      );
+      const current = Number(countRow?.c ?? 0);
+      if (current + inc > maxManagers) {
+        throw forbidden(
+          `Store Manager limit reached (${current}/${maxManagers}). Upgrade Plan to add more managers.`,
+          'PLAN_LIMIT_REACHED'
+        );
+      }
+    }
+    return;
+  }
+
+  if (kind === 'cashier') {
+    const maxCashiers = Number(sub.effectiveLimits.maxCashiers ?? 3);
+    if (maxCashiers < 999) {
+      let current = 0;
+      if (opts.branchId || opts.branchCode) {
+        const countRow = await tenantDb.one<{ c: number }>(
+          `SELECT COUNT(*)::int AS c
+           FROM users
+           WHERE tenant_id = ? AND role = 'cashier' AND deleted_at IS NULL
+             AND (branch_id = ? OR upper(assigned_location) = upper(?))`,
+          [tenantId, opts.branchId || '', opts.branchCode || '']
+        );
+        current = Number(countRow?.c ?? 0);
+      } else {
+        const countRow = await tenantDb.one<{ c: number }>(
+          `SELECT COUNT(*)::int AS c FROM users WHERE tenant_id = ? AND role = 'cashier' AND deleted_at IS NULL`,
+          [tenantId]
+        );
+        current = Number(countRow?.c ?? 0);
+      }
+      if (current + inc > maxCashiers) {
+        throw forbidden(
+          `Cashier limit reached (${current}/${maxCashiers}). Upgrade Plan to add more cashiers.`,
+          'PLAN_LIMIT_REACHED'
+        );
+      }
+    }
+    return;
+  }
+
+  if (kind === 'counter') {
+    const maxCounters = Number(sub.effectiveLimits.maxCounters ?? 3);
+    if (maxCounters < 999) {
+      const countRow = opts.branchId
+        ? await tenantDb.one<{ c: number }>(
+            `SELECT COUNT(*)::int AS c
+             FROM counters
+             WHERE tenant_id = ? AND branch_id = ?
+               AND upper(code) <> 'ADMIN-POS' AND upper(code) NOT LIKE '%-MGR'`,
+            [tenantId, opts.branchId]
+          )
+        : await tenantDb.one<{ c: number }>(
+            `SELECT COUNT(*)::int AS c
+             FROM counters
+             WHERE tenant_id = ?
+               AND upper(code) <> 'ADMIN-POS' AND upper(code) NOT LIKE '%-MGR'`,
+            [tenantId]
+          );
+      const current = Number(countRow?.c ?? 0);
+      if (current + inc > maxCounters) {
+        throw forbidden(
+          `Counter limit reached (${current}/${maxCounters}). Upgrade Plan to add more counters.`,
+          'PLAN_LIMIT_REACHED'
+        );
+      }
+    }
+    return;
+  }
+
+  if (kind === 'product') {
+    if (!sub.effectiveFeatures.unlimited_products) {
+      const maxProducts = Number(sub.effectiveLimits.maxProducts ?? 3000);
+      if (maxProducts < 999999) {
+        const countRow = await tenantDb.one<{ c: number }>(
+          `SELECT COUNT(*)::int AS c FROM items WHERE tenant_id = ? AND active = true`,
+          [tenantId]
+        );
+        const current = Number(countRow?.c ?? 0);
+        if (current + inc > maxProducts) {
+          throw forbidden(
+            `Product DB limit reached (${current}/${maxProducts}). Upgrade Plan for Unlimited Products DB.`,
+            'PLAN_LIMIT_REACHED'
+          );
+        }
+      }
+    }
+  }
+}

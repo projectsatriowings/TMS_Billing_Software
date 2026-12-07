@@ -1,8 +1,9 @@
-import { requirePerm } from '../auth.ts';
+import { requireFeature, requirePerm } from '../auth.ts';
 import { bad, notFound, FileResponse, V, type Router } from '../http.ts';
 import { newId } from '../security.ts';
 import { audit } from '../audit.ts';
 import { j } from '../db/index.ts';
+import { decodeBase64Upload, extractTextWithGoogleVision, resolveGoogleCredentialsPath } from '../services/googleVisionOcrService.ts';
 import {
   extractTextFromInvoice,
   parseInvoiceMetadata,
@@ -17,8 +18,8 @@ import {
 import { parseImportNumeric } from '../../../shared/bulkImport.ts';
 
 export function registerSupplierInvoices(r: Router): void {
-  // ── 1. EXTRACT INVOICE DATA (PDF / OCR) ──────────────────────────────────────
-  r.post('/api/supplier-invoices/extract', requirePerm('items.view'), async (ctx) => {
+  // ── 1. EXTRACT INVOICE DATA (Google Vision OCR + Local Fallback) ─────────────
+  r.post('/api/supplier-invoices/extract', requireFeature('photo_to_excel'), requirePerm('items.view'), async (ctx) => {
     const b = ctx.body || {};
     const tenantId = ctx.user!.tenantId;
 
@@ -26,23 +27,10 @@ export function registerSupplierInvoices(r: Router): void {
     if (typeof b.fileData !== 'string' || !b.fileData.trim()) {
       throw bad('File data is required', 'VALIDATION', { field: 'fileData' });
     }
-    const fileData = b.fileData.trim();
     const mimeType = typeof b.mimeType === 'string' ? b.mimeType : undefined;
     const supplierId = typeof b.supplierId === 'string' ? b.supplierId : undefined;
 
-    // Decode base64 buffer
-    let buffer: Buffer;
-    try {
-      // Strip potential data URL prefix: "data:application/pdf;base64,..."
-      const cleanData = fileData.replace(/^data:[^;]+;base64,/, '');
-      buffer = Buffer.from(cleanData, 'base64');
-    } catch {
-      throw bad('Invalid base64 file data provided', 'INVALID_FILE_DATA');
-    }
-
-    if (buffer.byteLength === 0) {
-      throw bad('Uploaded file is empty (0 bytes)', 'EMPTY_FILE');
-    }
+    const buffer = decodeBase64Upload(b.fileData);
 
     // Check for saved supplier mapping if supplierId was chosen
     let savedMapping: any = null;
@@ -53,8 +41,49 @@ export function registerSupplierInvoices(r: Router): void {
       );
     }
 
-    // Extract text and tables
-    const { text, pages, isOcr, tableData, sparseText } = await extractTextFromInvoice(buffer, fileName, mimeType);
+    // Try Google Cloud Vision OCR first; fall back to local extraction only when Vision credentials are missing/invalid
+    let text = '';
+    let pages = 1;
+    let isOcr = false;
+    let tableData: string[][] | undefined;
+    let sparseText: string | undefined = undefined;
+
+    const isPlainTextUpload = Boolean(mimeType?.startsWith('text/') || fileName.toLowerCase().endsWith('.txt'));
+
+    if (isPlainTextUpload || !resolveGoogleCredentialsPath()) {
+      const localRes = await extractTextFromInvoice(buffer, fileName, mimeType);
+      text = localRes.text;
+      pages = localRes.pages;
+      isOcr = localRes.isOcr;
+      tableData = localRes.tableData;
+      sparseText = localRes.sparseText;
+    } else {
+      try {
+        const visionRes = await extractTextWithGoogleVision({
+          buffer,
+          fileName,
+          mimeType,
+          languageHints: ['en'],
+          cacheScope: tenantId,
+          maxPdfPages: 15,
+        });
+        text = visionRes.layoutLines.length > 0 ? visionRes.layoutLines.join('\n') : visionRes.rawText;
+        pages = visionRes.pages;
+        tableData = visionRes.tableData;
+        isOcr = true;
+      } catch (err: any) {
+        if (err?.code === 'OCR_NOT_CONFIGURED' || err?.code === 'OCR_INVALID_CREDENTIALS') {
+          const localRes = await extractTextFromInvoice(buffer, fileName, mimeType);
+          text = localRes.text;
+          pages = localRes.pages;
+          isOcr = localRes.isOcr;
+          tableData = localRes.tableData;
+          sparseText = localRes.sparseText;
+        } else {
+          throw err;
+        }
+      }
+    }
 
     if (!text || text.trim().length === 0) {
       throw bad(
@@ -170,7 +199,7 @@ export function registerSupplierInvoices(r: Router): void {
   });
 
   // ── 2. REPARSE WITH UPDATED COLUMN MAPPING ──────────────────────────────────
-  r.post('/api/supplier-invoices/reparse', requirePerm('items.view'), async (ctx) => {
+  r.post('/api/supplier-invoices/reparse', requireFeature('photo_to_excel'), requirePerm('items.view'), async (ctx) => {
     const b = ctx.body || {};
     const tenantId = ctx.user!.tenantId;
 
@@ -216,7 +245,7 @@ export function registerSupplierInvoices(r: Router): void {
   });
 
   // ── 3. GET SAVED SUPPLIER MAPPINGS ──────────────────────────────────────────
-  r.get('/api/supplier-invoices/mappings', requirePerm('items.view'), async (ctx) => {
+  r.get('/api/supplier-invoices/mappings', requireFeature('photo_to_excel'), requirePerm('items.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
 
     const mappings = await ctx.db.query(
@@ -239,7 +268,7 @@ export function registerSupplierInvoices(r: Router): void {
   });
 
   // ── 4. SAVE / UPDATE SUPPLIER MAPPING ───────────────────────────────────────
-  r.post('/api/supplier-invoices/mappings', requirePerm('items.write'), async (ctx) => {
+  r.post('/api/supplier-invoices/mappings', requireFeature('photo_to_excel'), requirePerm('items.write'), async (ctx) => {
     const b = ctx.body || {};
     const tenantId = ctx.user!.tenantId;
 
@@ -293,7 +322,7 @@ export function registerSupplierInvoices(r: Router): void {
   });
 
   // ── 5. DELETE SUPPLIER MAPPING ──────────────────────────────────────────────
-  r.delete('/api/supplier-invoices/mappings/:id', requirePerm('items.write'), async (ctx) => {
+  r.delete('/api/supplier-invoices/mappings/:id', requireFeature('photo_to_excel'), requirePerm('items.write'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const id = ctx.params.id;
 
@@ -310,7 +339,7 @@ export function registerSupplierInvoices(r: Router): void {
   });
 
   // ── 6. EXPORT EXACT 8-COLUMN EXCEL TEMPLATE (ExcelJS) ───────────────────────
-  r.post('/api/supplier-invoices/export-excel', requirePerm('items.view'), async (ctx) => {
+  r.post('/api/supplier-invoices/export-excel', requireFeature('photo_to_excel'), requirePerm('items.view'), async (ctx) => {
     const b = ctx.body || {};
     const products: ExtractedProductItem[] = Array.isArray(b.products) ? b.products : [];
 

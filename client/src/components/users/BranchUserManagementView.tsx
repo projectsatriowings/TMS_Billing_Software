@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Crown } from 'lucide-react';
 import './userManagement.css';
 import { DeleteConfirmModal, type DeleteEntityType } from './DeleteConfirmModal.tsx';
 import { MailStatusBadge } from './MailStatusBadge.tsx';
@@ -22,6 +23,7 @@ import {
   type BranchCounterInput,
   type BranchCashierInput,
   type User,
+  type CustomerSubscription,
 } from '../../api.ts';
 
 // ============================================================================
@@ -202,9 +204,11 @@ interface ToastMessage {
 
 interface BranchUserManagementViewProps {
   user?: User | null;
+  customerSubscription?: CustomerSubscription | null;
+  onUpgradePlan?: (featureLabel?: string) => void;
 }
 
-export const BranchUserManagementView: React.FC<BranchUserManagementViewProps> = ({ user }) => {
+export const BranchUserManagementView: React.FC<BranchUserManagementViewProps> = ({ user, customerSubscription, onUpgradePlan }) => {
   // Tabs: 'counters' | 'cashiers'
   const [activeTab, setActiveTab] = useState<'counters' | 'cashiers'>('counters');
 
@@ -424,8 +428,19 @@ export const BranchUserManagementView: React.FC<BranchUserManagementViewProps> =
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [formDirty, setFormDirty] = useState(false);
 
+  const maxCounters = customerSubscription?.effectiveLimits?.maxCounters ?? 999;
+  const maxCashiers = customerSubscription?.effectiveLimits?.maxCashiers ?? 999;
+  const userCountersCount = counters.filter((c) => c.code !== 'ADMIN-POS' && !c.code.endsWith('-MGR')).length;
+  const canCreateCounter = maxCounters >= 999 || userCountersCount < maxCounters;
+  const canCreateCashier = maxCashiers >= 999 || cashiers.length < maxCashiers;
+
   // Open Drawer: Add Counter
   const openAddCounterDrawer = async () => {
+    if (!canCreateCounter) {
+      if (onUpgradePlan) onUpgradePlan('Counters / Branch Limit');
+      else showToast(`Counter limit reached (${userCountersCount}/${maxCounters}). Upgrade Plan.`, true);
+      return;
+    }
     setDrawerMode('add_counter');
     setEditingId(null);
     setFormName('');
@@ -446,6 +461,11 @@ export const BranchUserManagementView: React.FC<BranchUserManagementViewProps> =
 
   // Open Drawer: Add Cashier
   const openAddCashierDrawer = () => {
+    if (!canCreateCashier) {
+      if (onUpgradePlan) onUpgradePlan('Cashiers / Branch Limit');
+      else showToast(`Cashier limit reached (${cashiers.length}/${maxCashiers}). Upgrade Plan.`, true);
+      return;
+    }
     setDrawerMode('add_cashier');
     setEditingId(null);
     setFormName('');
@@ -912,24 +932,56 @@ export const BranchUserManagementView: React.FC<BranchUserManagementViewProps> =
               <p>Create and manage the counters and cashiers of your branch.</p>
             </div>
             <div className="um-header-actions">
-              <button
-                type="button"
-                className="um-btn-base um-btn-secondary"
-                onClick={openAddCounterDrawer}
-                aria-label="Add counter"
-              >
-                <Icons.Monitor />
-                <span>Add counter</span>
-              </button>
-              <button
-                type="button"
-                className="um-btn-base um-btn-primary"
-                onClick={openAddCashierDrawer}
-                aria-label="Add cashier"
-              >
-                <Icons.UserPlus />
-                <span>Add cashier</span>
-              </button>
+              {canCreateCounter ? (
+                <button
+                  type="button"
+                  className="um-btn-base um-btn-secondary"
+                  onClick={openAddCounterDrawer}
+                  aria-label="Add counter"
+                >
+                  <Icons.Monitor />
+                  <span>Add counter</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="plan-locked-chip-light"
+                  style={{ flex: 'unset' }}
+                  onClick={openAddCounterDrawer}
+                  aria-label="Add counter Upgrade Plan"
+                >
+                  <Crown size={15} color="#d97706" style={{ flexShrink: 0 }} />
+                  <span className="plan-locked-stack">
+                    <span className="plan-locked-title">Add counter</span>
+                    <span className="plan-locked-sub-light">Upgrade Plan</span>
+                  </span>
+                </button>
+              )}
+              {canCreateCashier ? (
+                <button
+                  type="button"
+                  className="um-btn-base um-btn-primary"
+                  onClick={openAddCashierDrawer}
+                  aria-label="Add cashier"
+                >
+                  <Icons.UserPlus />
+                  <span>Add cashier</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="plan-locked-chip-dark"
+                  style={{ flex: 'unset' }}
+                  onClick={openAddCashierDrawer}
+                  aria-label="Add cashier Upgrade Plan"
+                >
+                  <Crown size={15} color="#facc15" style={{ flexShrink: 0 }} />
+                  <span className="plan-locked-stack">
+                    <span className="plan-locked-title">Add cashier</span>
+                    <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                  </span>
+                </button>
+              )}
             </div>
           </header>
         </div>

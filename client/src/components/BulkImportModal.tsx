@@ -17,6 +17,7 @@
 
 import React, { useState, useRef, useCallback, useMemo, useEffect } from 'react';
 import * as XLSX from 'xlsx';
+import { Crown } from 'lucide-react';
 import {
   api,
   bulkImportItems,
@@ -527,6 +528,11 @@ interface Props {
   onOpenSupplierInvoiceConverter?: () => void;
   initialSupplierRows?: string[][] | null;
   initialSourceLabel?: string;
+  initialSupplierName?: string;
+  initialSupplierInvoiceNumber?: string;
+  maxProductsLimit?: number | null;
+  unlimitedProducts?: boolean;
+  onUpgradePlan?: (featureLabel?: string) => void;
 }
 
 // ── Helper functions ──────────────────────────────────────────────────────────
@@ -584,7 +590,7 @@ export function downloadExcelTemplate(): void {
 
 // ── Main Component ────────────────────────────────────────────────────────────
 
-export function BulkImportModal({ categories, existingItems = [], shopName, branchId, suppliers, onClose, onImportDone, onOpenSupplierInvoiceConverter, initialSupplierRows, initialSourceLabel }: Props) {
+export function BulkImportModal({ categories, existingItems = [], shopName, branchId, suppliers, onClose, onImportDone, onOpenSupplierInvoiceConverter, initialSupplierRows, initialSourceLabel, initialSupplierName, initialSupplierInvoiceNumber, maxProductsLimit, unlimitedProducts = true, onUpgradePlan }: Props) {
   const [step, setStep] = useState<WizardStep>('choose');
   const [importSource, setImportSource] = useState<string>('Uploaded File');
   const [activeTab, setActiveTab] = useState<'upload' | 'paste' | 'manual'>('upload');
@@ -598,9 +604,9 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
   const [suppliersList, setSuppliersList] = useState<Party[]>(suppliers || []);
   const [loadingSuppliers, setLoadingSuppliers] = useState(false);
   const [selectedSupplierId, setSelectedSupplierId] = useState<string>('');
-  const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState<string>('');
+  const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState<string>(initialSupplierInvoiceNumber || '');
   const [gstAmountRupees, setGstAmountRupees] = useState<string>('0.00');
-  const [supplierSearchText, setSupplierSearchText] = useState('');
+  const [supplierSearchText, setSupplierSearchText] = useState(initialSupplierName || '');
   const [isSupplierDropdownOpen, setIsSupplierDropdownOpen] = useState(false);
   const [supplierDropDirection, setSupplierDropDirection] = useState<'down' | 'up'>('down');
   const supplierDropdownRef = useRef<HTMLDivElement>(null);
@@ -743,8 +749,15 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
   }, [isSupplierDropdownOpen]);
 
   const selectedSupplier = useMemo(() => {
-    return suppliersList.find((s) => s.id === selectedSupplierId) || null;
-  }, [suppliersList, selectedSupplierId]);
+    if (selectedSupplierId) {
+      return suppliersList.find((s) => s.id === selectedSupplierId) || null;
+    }
+    const q = supplierSearchText.trim().toLowerCase();
+    if (!q) return null;
+    return suppliersList.find((s) => s.name.trim().toLowerCase() === q) || null;
+  }, [suppliersList, selectedSupplierId, supplierSearchText]);
+
+  const effectiveSupplierName = (supplierSearchText.trim() || selectedSupplier?.name || '').trim();
 
   const filteredSuppliers = useMemo(() => {
     if (!supplierSearchText.trim()) return suppliersList;
@@ -1337,6 +1350,30 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
   // Eligible to import = new products + new variants + restocks (without blocking errors)
   const eligibleRows = useMemo(() => validatedRows.filter((r) => r.status === 'NEW_PRODUCT' || r.status === 'NEW_VARIANT' || r.status === 'RESTOCK'), [validatedRows]);
 
+  const activeExistingProductCount = useMemo(
+    () => existingItems.filter((i) => i.active !== false).length,
+    [existingItems]
+  );
+  const remainingProductSlots =
+    !unlimitedProducts && typeof maxProductsLimit === 'number' && maxProductsLimit < 999999
+      ? Math.max(0, maxProductsLimit - activeExistingProductCount)
+      : null;
+  const newProductRowsInImport = useMemo(
+    () =>
+      eligibleRows.filter((r) => {
+        if (r.status === 'RESTOCK') return false;
+        const parentMatch = r.matchedItem || existingParentByName.get(r.name.trim().toLowerCase());
+        return !parentMatch;
+      }).length,
+    [eligibleRows, existingParentByName]
+  );
+  const isBulkProductLimitExceeded =
+    remainingProductSlots !== null && newProductRowsInImport > remainingProductSlots;
+  const bulkProductLimitMessage =
+    remainingProductSlots !== null
+      ? `Product DB limit reached: ${newProductRowsInImport} new product(s) selected, but only ${remainingProductSlots} slot(s) remaining (${activeExistingProductCount}/${maxProductsLimit} used). Reduce new rows or Upgrade Plan for Unlimited Products DB.`
+      : '';
+
   // Show HSN column only when at least one row carries an HSN code
   const showHsnColumn = useMemo(
     () => validatedRows.some((r) => Boolean((r.hsn || '').trim())),
@@ -1753,9 +1790,15 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
   useEffect(() => {
     if (!initialLoadedRef.current && initialSupplierRows && initialSupplierRows.length > 0) {
       initialLoadedRef.current = true;
+      if (initialSupplierName && !supplierSearchText.trim()) {
+        setSupplierSearchText(initialSupplierName);
+      }
+      if (initialSupplierInvoiceNumber && !supplierInvoiceNumber.trim()) {
+        setSupplierInvoiceNumber(initialSupplierInvoiceNumber);
+      }
       ingestSupplierData(initialSupplierRows, initialSourceLabel || 'Supplier Invoice');
     }
-  }, [initialSupplierRows, initialSourceLabel]);
+  }, [initialSupplierRows, initialSourceLabel, initialSupplierName, initialSupplierInvoiceNumber]);
 
   const processFile = useCallback((file: File) => {
     const isExcel = file.name.match(/\.(xlsx|xls)$/i);
@@ -2506,6 +2549,11 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
 
   const handleExecuteImport = async () => {
     if (eligibleRows.length === 0) return;
+    if (isBulkProductLimitExceeded) {
+      setApiError(bulkProductLimitMessage);
+      showToast({ type: 'error', message: bulkProductLimitMessage });
+      return;
+    }
     const pendingBarcodes = eligibleRows.filter((r) => r.status !== 'RESTOCK' && (!r.barcode || !r.barcode.trim()));
     if (pendingBarcodes.length > 0) {
       setBarcodeValidationActive(true);
@@ -2623,11 +2671,21 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
       });
 
       const gstVal = parseFloat(gstAmountRupees);
-      const res = await bulkImportItems(payloadRows, importBatchId.current, activeBranchId, selectedSupplierId, supplierInvoiceNumber, !isNaN(gstVal) && gstVal >= 0 ? gstVal : 0);
+      const res = await bulkImportItems(
+        payloadRows,
+        importBatchId.current,
+        activeBranchId,
+        selectedSupplier?.id || selectedSupplierId,
+        supplierInvoiceNumber,
+        !isNaN(gstVal) && gstVal >= 0 ? gstVal : 0,
+        effectiveSupplierName || undefined,
+      );
       setImportResult(res);
       setStep('results');
     } catch (err: any) {
-      setApiError(err.message || 'Import failed. Please review error details.');
+      const errMsg = err?.message || 'Import failed. Please review error details.';
+      setApiError(errMsg);
+      showToast({ type: 'error', message: errMsg });
     } finally {
       setIsSubmitting(false);
     }
@@ -3533,6 +3591,40 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                   overflow: 'visible',
                 }}
               >
+                {isBulkProductLimitExceeded && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.75rem',
+                      padding: '0.65rem 0.9rem',
+                      borderRadius: '10px',
+                      background: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      color: '#b91c1c',
+                      fontSize: '0.82rem',
+                      fontWeight: 600,
+                      flexShrink: 0,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                      <Crown size={16} color="#d97706" style={{ flexShrink: 0 }} />
+                      <span>{bulkProductLimitMessage}</span>
+                    </div>
+                    {onUpgradePlan && (
+                      <button
+                        type="button"
+                        onClick={() => onUpgradePlan('Unlimited Products DB')}
+                        className="plan-locked-chip-dark"
+                        style={{ flex: 'unset', minHeight: '32px', padding: '0.3rem 0.75rem', whiteSpace: 'nowrap' }}
+                      >
+                        <Crown size={13} color="#facc15" />
+                        <span style={{ fontSize: '0.75rem', fontWeight: 700 }}>Upgrade Plan</span>
+                      </button>
+                    )}
+                  </div>
+                )}
                 {/* TOP SUMMARY FILTER BAR */}
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem', flexShrink: 0, padding: '0.2rem 0', position: 'relative', zIndex: 50 }}>
                   <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap', alignItems: 'center' }}>
@@ -3719,41 +3811,92 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', fontSize: '0.82rem', color: 'var(--text-muted)', flexWrap: 'wrap' }}>
-                    {/* ── Global Supplier Selector ── */}
-                    <div ref={supplierDropdownRef} style={{ position: 'relative', display: 'inline-block', zIndex: isSupplierDropdownOpen ? 9999 : 'auto' }}>
-                      <button
-                        id="bulk-global-supplier-btn"
-                        type="button"
-                        onClick={() => setIsSupplierDropdownOpen(!isSupplierDropdownOpen)}
-                        style={{
-                          fontSize: '0.78rem',
-                          padding: '0.35rem 0.75rem',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: '0.45rem',
-                          borderRadius: '8px',
-                          border: selectedSupplier
-                            ? '1.5px solid #10b981'
-                            : '1.5px solid #cbd5e1',
-                          background: selectedSupplier ? '#f0fdf4' : '#f8fafc',
-                          color: selectedSupplier ? '#065f46' : '#475569',
-                          fontWeight: 600,
-                          cursor: 'pointer',
-                          transition: 'all 0.15s ease',
-                          boxShadow: selectedSupplier ? '0 1px 2px rgba(16, 185, 129, 0.1)' : 'none',
+                    {/* ── Global Supplier Name Input Box (with Directory Suggestions) ── */}
+                    <div
+                      ref={supplierDropdownRef}
+                      id="bulk-supplier-name-container"
+                      className="bulk-toolbar-pill"
+                      style={{
+                        position: 'relative',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.45rem',
+                        background: effectiveSupplierName ? '#f0fdf4' : '#f8fafc',
+                        padding: '0.3rem 0.65rem',
+                        minHeight: '32px',
+                        borderRadius: '8px',
+                        border: effectiveSupplierName ? '1.5px solid #10b981' : '1.5px solid #cbd5e1',
+                        boxShadow: effectiveSupplierName ? '0 1px 2px rgba(16, 185, 129, 0.1)' : 'none',
+                        transition: 'all 0.15s ease',
+                        boxSizing: 'border-box',
+                        zIndex: isSupplierDropdownOpen ? 9999 : 'auto',
+                      }}
+                    >
+                      <TruckIcon size={14} color={effectiveSupplierName ? '#059669' : '#64748b'} />
+                      <span style={{ fontSize: '0.78rem', fontWeight: 600, color: effectiveSupplierName ? '#065f46' : '#475569', whiteSpace: 'nowrap' }}>
+                        Supplier:
+                      </span>
+                      <input
+                        id="bulk-supplier-name-input"
+                        className="bulk-pill-input"
+                        type="text"
+                        placeholder="Type supplier name (optional)"
+                        value={supplierSearchText}
+                        onFocus={() => setIsSupplierDropdownOpen(true)}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setSupplierSearchText(nextVal);
+                          const exact = suppliersList.find(
+                            (s) => s.name.trim().toLowerCase() === nextVal.trim().toLowerCase(),
+                          );
+                          setSelectedSupplierId(exact ? exact.id : '');
+                          setIsSupplierDropdownOpen(true);
                         }}
-                        title={selectedSupplier ? `Selected Supplier: ${selectedSupplier.name}` : 'Supplier selection is optional'}
-                      >
-                        <TruckIcon size={14} color={selectedSupplier ? '#059669' : '#64748b'} />
-                        <span style={{ maxWidth: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {selectedSupplier ? (
-                            <span>Supplier: <strong>{selectedSupplier.name}</strong></span>
-                          ) : (
-                            <span>Supplier: <strong>None (Optional)</strong></span>
-                          )}
-                        </span>
-                        <ChevronDownIcon size={12} color={selectedSupplier ? '#059669' : '#64748b'} />
-                      </button>
+                        style={{
+                          width: '175px',
+                          border: 0,
+                          borderStyle: 'none',
+                          outline: 'none',
+                          background: 'transparent',
+                          backgroundColor: 'transparent',
+                          boxShadow: 'none',
+                          WebkitAppearance: 'none',
+                          MozAppearance: 'none',
+                          appearance: 'none',
+                          padding: '0 2px',
+                          margin: 0,
+                          fontSize: '0.8rem',
+                          fontWeight: 600,
+                          color: '#0f172a',
+                          lineHeight: '1.2',
+                        }}
+                        title="Type any supplier name (auto-created if new) or pick an existing supplier"
+                      />
+                      {effectiveSupplierName && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedSupplierId('');
+                            setSupplierSearchText('');
+                          }}
+                          style={{
+                            background: 'none',
+                            border: 'none',
+                            color: '#059669',
+                            cursor: 'pointer',
+                            padding: '0 2px',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            fontSize: '0.72rem',
+                            lineHeight: 1,
+                            opacity: 0.75,
+                          }}
+                          title="Clear supplier name"
+                        >
+                          ✕
+                        </button>
+                      )}
 
                       {isSupplierDropdownOpen && (
                         <div
@@ -3772,78 +3915,43 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                             padding: '0.55rem',
                             display: 'flex',
                             flexDirection: 'column',
-                            gap: '0.45rem',
+                            gap: '0.35rem',
                           }}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.2rem 0.35rem 0.35rem', borderBottom: '1px solid #f1f5f9' }}>
-                            <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                              Import Supplier <span style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 500 }}>(Optional)</span>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.15rem 0.35rem 0.3rem', borderBottom: '1px solid #f1f5f9' }}>
+                            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                              Saved Suppliers
                             </span>
-                            {selectedSupplier && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setSelectedSupplierId('');
-                                }}
-                                style={{
-                                  background: 'none',
-                                  border: 'none',
-                                  color: '#dc2626',
-                                  fontSize: '0.72rem',
-                                  fontWeight: 600,
-                                  cursor: 'pointer',
-                                  padding: 0,
-                                }}
-                              >
-                                Clear
-                              </button>
+                            {supplierSearchText.trim() && !selectedSupplier && (
+                              <span style={{ fontSize: '0.7rem', color: '#059669', fontWeight: 600 }}>
+                                New supplier will be saved
+                              </span>
                             )}
                           </div>
 
-                          <div style={{ position: 'relative' }}>
-                            <input
-                              id="bulk-supplier-search-input"
-                              type="text"
-                              value={supplierSearchText}
-                              onChange={(e) => setSupplierSearchText(e.target.value)}
-                              placeholder="Search suppliers..."
-                              autoFocus
-                              style={{
-                                width: '100%',
-                                padding: '0.35rem 0.55rem',
-                                fontSize: '0.8rem',
-                                borderRadius: '6px',
-                                border: '1px solid #cbd5e1',
-                                outline: 'none',
-                                background: '#f8fafc',
-                                boxSizing: 'border-box',
-                              }}
-                              onClick={(e) => e.stopPropagation()}
-                            />
-                          </div>
-
-                          <div style={{ maxHeight: '200px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                          <div style={{ maxHeight: '190px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '2px' }}>
                             {loadingSuppliers ? (
-                              <div style={{ padding: '0.75rem', textAlign: 'center', fontSize: '0.78rem', color: '#64748b', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}>
+                              <div style={{ padding: '0.65rem', textAlign: 'center', fontSize: '0.78rem', color: '#64748b', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}>
                                 <RefreshCwIcon size={13} color="var(--primary)" spinning />
                                 <span>Loading suppliers...</span>
                               </div>
                             ) : filteredSuppliers.length === 0 ? (
-                              <div style={{ padding: '0.75rem', textAlign: 'center', fontSize: '0.78rem', color: '#94a3b8' }}>
-                                {supplierSearchText.trim() ? 'No matching suppliers' : 'No active suppliers found in directory'}
+                              <div style={{ padding: '0.6rem', textAlign: 'center', fontSize: '0.78rem', color: '#64748b' }}>
+                                {supplierSearchText.trim()
+                                  ? `Will create & link supplier "${supplierSearchText.trim()}"`
+                                  : 'No saved suppliers yet — type any name above'}
                               </div>
                             ) : (
                               filteredSuppliers.map((s) => {
-                                const isSelected = s.id === selectedSupplierId;
+                                const isSelected = s.id === (selectedSupplier?.id || selectedSupplierId);
                                 return (
                                   <button
                                     key={s.id}
                                     type="button"
                                     onClick={() => {
                                       setSelectedSupplierId(s.id);
+                                      setSupplierSearchText(s.name);
                                       setIsSupplierDropdownOpen(false);
-                                      setSupplierSearchText('');
                                     }}
                                     style={{
                                       display: 'flex',
@@ -5392,14 +5500,14 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                       gap: '0.5rem',
                       padding: '0.45rem 0.85rem',
                       borderRadius: '8px',
-                      background: selectedSupplier ? '#fef3c7' : '#f1f5f9',
-                      border: `1px solid ${selectedSupplier ? '#fde68a' : '#e2e8f0'}`,
+                      background: effectiveSupplierName ? '#fef3c7' : '#f1f5f9',
+                      border: `1px solid ${effectiveSupplierName ? '#fde68a' : '#e2e8f0'}`,
                       fontSize: '0.82rem',
                     }}
                   >
-                    <TruckIcon size={15} color={selectedSupplier ? '#d97706' : '#64748b'} />
-                    <span style={{ fontWeight: 600, color: selectedSupplier ? '#b45309' : '#475569' }}>
-                      {selectedSupplier ? selectedSupplier.name : 'Direct Import (No Supplier)'}
+                    <TruckIcon size={15} color={effectiveSupplierName ? '#d97706' : '#64748b'} />
+                    <span style={{ fontWeight: 600, color: effectiveSupplierName ? '#b45309' : '#475569' }}>
+                      {effectiveSupplierName || 'Direct Import (No Supplier)'}
                     </span>
                     {selectedSupplier && selectedSupplier.gstin && (
                       <span style={{ fontSize: '0.74rem', color: '#92400e', background: '#fef9c3', padding: '1px 5px', borderRadius: '4px' }}>
@@ -5408,6 +5516,44 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                     )}
                   </div>
                 </div>
+
+                {(isBulkProductLimitExceeded || apiError) && (
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.75rem',
+                      padding: '0.85rem 1rem',
+                      borderRadius: '10px',
+                      background: '#fef2f2',
+                      border: '1px solid #fecaca',
+                      color: '#b91c1c',
+                      fontSize: '0.85rem',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                      {isBulkProductLimitExceeded || apiError.toLowerCase().includes('limit') ? (
+                        <Crown size={18} color="#d97706" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <AlertCircleIcon size={18} color="#dc2626" />
+                      )}
+                      <span>{apiError || bulkProductLimitMessage}</span>
+                    </div>
+                    {(isBulkProductLimitExceeded || apiError.toLowerCase().includes('limit')) && onUpgradePlan && (
+                      <button
+                        type="button"
+                        onClick={() => onUpgradePlan('Unlimited Products DB')}
+                        className="plan-locked-chip-dark"
+                        style={{ flex: 'unset', minHeight: '34px', padding: '0.35rem 0.85rem', whiteSpace: 'nowrap' }}
+                      >
+                        <Crown size={14} color="#facc15" />
+                        <span style={{ fontSize: '0.78rem', fontWeight: 700 }}>Upgrade Plan</span>
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* 1. Six Summary Cards */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '0.75rem' }}>
@@ -5487,7 +5633,7 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                     </div>
                     <div>
                       <div style={{ fontWeight: 700, fontSize: '0.92rem', color: '#653B4B' }}>
-                        {selectedSupplier ? selectedSupplier.name : 'Stock Import / Purchase'}
+                        {effectiveSupplierName || 'Stock Import / Purchase'}
                       </div>
                       <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                         {supplierInvoiceNumber ? `Supplier Invoice: ${supplierInvoiceNumber}` : 'Direct Stock Inward'}
@@ -5843,9 +5989,9 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                     <li>
                       Repeated imports will remain protected against duplicate stock additions through the existing idempotency mechanism.
                     </li>
-                    {selectedSupplier ? (
+                    {effectiveSupplierName ? (
                       <li>
-                        All <strong style={{ color: 'var(--primary)' }}>{eligibleRows.length} imported product rows</strong> and inward stock movements will be linked to supplier <strong style={{ color: '#b45309' }}>{selectedSupplier.name}</strong>.
+                        All <strong style={{ color: 'var(--primary)' }}>{eligibleRows.length} imported product rows</strong> and inward stock movements will be linked to supplier <strong style={{ color: '#b45309' }}>{effectiveSupplierName}</strong>.
                       </li>
                     ) : (
                       <li>
@@ -6154,7 +6300,7 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                           <strong>{errorRows.length + duplicateRows.length + ambiguousRows.length} row(s)</strong> will be skipped unless resolved
                         </span>
                       </span>
-                    ) : !selectedSupplierId ? (
+                    ) : !effectiveSupplierName ? (
                       <span
                         style={{
                           display: 'inline-flex',
@@ -6171,7 +6317,7 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                         title="Supplier selection is optional. You can proceed with import."
                       >
 
-                        <span>Supplier is not selected • All <strong>{eligibleRows.length}</strong> rows ready</span>
+                        <span>Supplier is not entered • All <strong>{eligibleRows.length}</strong> rows ready</span>
                       </span>
                     ) : (
                       <span
@@ -6189,7 +6335,7 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                         }}
                       >
                         <CheckCircleIcon size={14} color="#10b981" />
-                        <span>Supplier: <strong>{selectedSupplier?.name}</strong> • All <strong>{eligibleRows.length}</strong> rows ready</span>
+                        <span>Supplier: <strong>{effectiveSupplierName}</strong> • All <strong>{eligibleRows.length}</strong> rows ready</span>
                       </span>
                     )}
                   </span>
@@ -6249,7 +6395,7 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                   <span>Back to Review</span>
                 </button>
 
-                {!selectedSupplierId && (
+                {!effectiveSupplierName && (
                   <span
                     style={{
                       display: 'inline-flex',
@@ -6265,45 +6411,69 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
                     }}
                   >
                     <TruckIcon size={14} color="#64748b" />
-                    <span style={{ color: 'red' }}>Supplier is not selected</span>
+                    <span style={{ color: 'red' }}>Supplier is not entered</span>
                   </span>
                 )}
 
-                <button
-                  id="bulk-confirm-import-btn"
-                  onClick={handleExecuteImport}
-                  disabled={isSubmitting || eligibleRows.length === 0}
-                  style={{
-                    background: isSubmitting || eligibleRows.length === 0 ? '#cbd5e1' : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
-                    color: '#ffffff',
-                    border: 'none',
-                    borderRadius: '10px',
-                    minWidth: 200,
-                    padding: '0.65rem 1.4rem',
-                    fontSize: '0.9rem',
-                    fontWeight: 700,
-                    cursor: isSubmitting || eligibleRows.length === 0 ? 'not-allowed' : 'pointer',
-                    boxShadow: !isSubmitting && eligibleRows.length > 0 ? '0 4px 14px rgba(16, 185, 129, 0.35)' : 'none',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '0.5rem',
-                    transition: 'all 0.15s ease',
-                  }}
-                >
-                  {isSubmitting ? (
-                    <>
-                      <RefreshCwIcon size={15} color="#ffffff" spinning={true} />
-                      <span>Importing &amp; Restocking...</span>
-                    </>
-                  ) : (
-                    <>
-                      <CheckCircleIcon size={16} color="#ffffff" />
-                      <span>Confirm &amp; Import ({eligibleRows.length})</span>
-                      <ArrowRightIcon size={14} color="#ffffff" />
-                    </>
-                  )}
-                </button>
+                {isBulkProductLimitExceeded || (apiError && apiError.toLowerCase().includes('limit reached')) ? (
+                  <button
+                    id="bulk-confirm-import-btn"
+                    type="button"
+                    className="plan-locked-chip-dark"
+                    onClick={() => {
+                      if (onUpgradePlan) {
+                        onUpgradePlan('Unlimited Products DB');
+                      } else {
+                        setApiError(bulkProductLimitMessage);
+                        showToast({ type: 'error', message: bulkProductLimitMessage });
+                      }
+                    }}
+                    style={{ flex: 'unset', minWidth: 210, padding: '0.55rem 1.2rem' }}
+                    title={bulkProductLimitMessage || apiError}
+                  >
+                    <Crown size={16} color="#facc15" style={{ flexShrink: 0 }} />
+                    <span className="plan-locked-stack">
+                      <span className="plan-locked-title">Limit Reached ({newProductRowsInImport} new)</span>
+                      <span className="plan-locked-sub-dark">Upgrade Plan</span>
+                    </span>
+                  </button>
+                ) : (
+                  <button
+                    id="bulk-confirm-import-btn"
+                    onClick={handleExecuteImport}
+                    disabled={isSubmitting || eligibleRows.length === 0}
+                    style={{
+                      background: isSubmitting || eligibleRows.length === 0 ? '#cbd5e1' : 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                      color: '#ffffff',
+                      border: 'none',
+                      borderRadius: '10px',
+                      minWidth: 200,
+                      padding: '0.65rem 1.4rem',
+                      fontSize: '0.9rem',
+                      fontWeight: 700,
+                      cursor: isSubmitting || eligibleRows.length === 0 ? 'not-allowed' : 'pointer',
+                      boxShadow: !isSubmitting && eligibleRows.length > 0 ? '0 4px 14px rgba(16, 185, 129, 0.35)' : 'none',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '0.5rem',
+                      transition: 'all 0.15s ease',
+                    }}
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <RefreshCwIcon size={15} color="#ffffff" spinning={true} />
+                        <span>Importing &amp; Restocking...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircleIcon size={16} color="#ffffff" />
+                        <span>Confirm &amp; Import ({eligibleRows.length})</span>
+                        <ArrowRightIcon size={14} color="#ffffff" />
+                      </>
+                    )}
+                  </button>
+                )}
               </>
             )}
 

@@ -1,0 +1,246 @@
+.plum-reg-page {
+  min-height: 100vh;
+  background: linear-gradient(155deg, #faf8fc 0%, #f3edf6 55%, #ece4f1 100%);
+  color: #1f1420;
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.plum-reg-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: linear-gradient(135deg, #261427 0%, #3b1e36 55%, #4b2a47 100%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 0.9rem 2.25rem;
+  color: #ffffff;
+  box-shadow: 0 6px 24px rgba(38, 20, 39, 0.24);
+}
+
+.plum-reg-topbar-inner {
+  max-width: 1260px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.plum-reg-shell {
+  max-width: 1260px;
+  width: 100%;
+  margin: 2rem auto 3.5rem;
+  padding: 0 2rem;
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  gap: 2rem;
+  align-items: start;
+  box-sizing: border-box;
+}
+
+.plum-reg-sidebar {
+  background: linear-gradient(165deg, #3a203b 0%, #261427 100%);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 22px;
+  padding: 2rem 1.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  color: #ffffff;
+  box-shadow: 0 20px 44px rgba(38, 20, 39, 0.22);
+  position: sticky;
+  top: 5.25rem;
+}
+
+.plum-reg-step-item {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.7rem 0.85rem;
+  border-radius: 14px;
+  border: 1px solid transparent;
+  transition: all 0.2s ease;
+  user-select: none;
+}
+
+.plum-reg-step-item.active {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.15);
+}
+
+.plum-reg-step-circle {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1.5px solid rgba(255, 255, 255, 0.24);
+  color: #e6d7e8;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.plum-reg-step-item.active .plum-reg-step-circle {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #351d36;
+  box-shadow: 0 4px 14px rgba(255, 255, 255, 0.3);
+}
+
+.plum-reg-step-item.completed .plum-reg-step-circle {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: #34d399;
+  color: #34d399;
+}
+
+.plum-reg-main {
+  background: #ffffff;
+  border: 1px solid #e6dce8;
+  border-radius: 22px;
+  padding: 2.35rem 2.65rem;
+  box-shadow: 0 20px 50px rgba(45, 25, 46, 0.08), 0 4px 12px rgba(15, 23, 42, 0.03);
+  box-sizing: border-box;
+}
+
+.plum-reg-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.1rem; }
+.plum-reg-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1.1rem; }
+
+.plum-reg-input {
+  background: #faf8fb;
+  border: 1.5px solid #dcd0de;
+  color: #1a0f1b;
+  padding: 0.72rem 0.95rem;
+  border-radius: 12px;
+  font-size: 0.9rem;
+  font-weight: 500;
+  width: 100%;
+  box-sizing: border-box;
+  font-family: inherit;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, background-color 0.16s ease;
+}
+
+.plum-reg-input:focus {
+  background: #ffffff;
+  border-color: #49364a;
+  box-shadow: 0 0 0 3px rgba(73, 54, 74, 0.14);
+  outline: none;
+}
+
+/* Subscription Plan Cards in Step 2 */
+.plum-reg-plan-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.plum-reg-plan-card {
+  text-align: left;
+  border: 1.5px solid #e2d8e3;
+  border-radius: 14px;
+  padding: 0.9rem 0.95rem;
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.16s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.plum-reg-plan-card:hover {
+  border-color: #9e6b9f;
+  background: #fcf8fc;
+}
+
+.plum-reg-plan-card.active {
+  border-color: #4a284b;
+  background: linear-gradient(180deg, #faf5fb 0%, #f3e9f4 100%);
+  box-shadow: 0 6px 16px rgba(58, 32, 59, 0.1);
+}
+
+.plum-reg-plan-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.plum-reg-plan-name { font-size: 0.92rem; font-weight: 800; color: #261427; }
+
+.plum-reg-plan-tag {
+  font-size: 0.65rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #ede1ee;
+  color: #4a284b;
+}
+
+.plum-reg-plan-card.active .plum-reg-plan-tag { background: #3a203b; color: #ffffff; }
+
+.plum-reg-pro-stores {
+  margin-top: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  background: #faf5fb;
+  border: 1px solid #dccae0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.plum-reg-pro-store-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.plum-reg-pro-store-btn {
+  text-align: left;
+  border: 1.5px solid #d5c1d7;
+  border-radius: 10px;
+  padding: 0.6rem 0.75rem;
+  background: #ffffff;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.plum-reg-pro-store-btn.active {
+  border-color: #3a203b;
+  background: #3a203b;
+  color: #ffffff;
+}
+
+.plum-reg-next-btn,
+.plum-reg-submit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  background: linear-gradient(135deg, #564258 0%, #342335 100%);
+  color: #ffffff;
+  border: none;
+  padding: 0.86rem 1.85rem;
+  border-radius: 9999px;
+  font-size: 0.92rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 10px 22px rgba(53, 39, 55, 0.28);
+}
+
+@media (max-width: 960px) {
+  .plum-reg-plan-grid,
+  .plum-reg-shell { grid-template-columns: 1fr; }
+  .plum-reg-sidebar { display: none; }
+  .plum-reg-main { padding: 1.65rem 1.35rem; }
+}
+
+@media (max-width: 640px) {
+  .plum-reg-grid-2,
+  .plum-reg-grid-3 { grid-template-columns: 1fr; }
+}
