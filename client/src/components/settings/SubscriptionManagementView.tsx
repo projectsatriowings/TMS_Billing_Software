@@ -1,17 +1,22 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   fetchMySubscription,
   fetchPublicPlans,
   requestPlanRenewalOrUpgrade,
+  requestAddonFeaturePurchase,
   type CustomerSubscription,
   type SubscriptionPlan,
   type PlanFeatureDef,
 } from '../../api';
-import { PLAN_FEATURES, formatTrialCountdown } from '../../../../shared/plans.ts';
-import { Crown, RefreshCw, CheckCircle2, Clock, AlertTriangle, ArrowUpRight } from 'lucide-react';
+import { PLAN_FEATURES, DEFAULT_FEATURE_ADDON_PRICES_MINOR, formatTrialCountdown } from '../../../../shared/plans.ts';
+import { Crown, RefreshCw, CheckCircle2, Lock, Clock, AlertTriangle, ArrowUpRight, Layers, ShieldCheck } from 'lucide-react';
 
 interface Props {
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
+  usageStats?: {
+    productsCount?: number;
+    branchesCount?: number;
+  };
 }
 
 function fmtRupees(minor: number | null | undefined): string {
@@ -26,7 +31,7 @@ function fmtDate(iso?: string | null): string {
   return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
 }
 
-export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
+export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageStats }) => {
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -47,6 +52,33 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
   const [reqNotes, setReqNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
+  // Add-on feature purchase modal (Standard / Pro only)
+  const [addonTarget, setAddonTarget] = useState<PlanFeatureDef | null>(null);
+  const [addonCycle, setAddonCycle] = useState<'monthly' | 'yearly'>('monthly');
+  const [addonPaymentRef, setAddonPaymentRef] = useState('');
+  const [addonNotes, setAddonNotes] = useState('');
+  const [submittingAddon, setSubmittingAddon] = useState(false);
+
+  const showToastRef = useRef(showToast);
+  useEffect(() => {
+    showToastRef.current = showToast;
+  }, [showToast]);
+
+  const showRenewModalRef = useRef(showRenewModal);
+  useEffect(() => {
+    showRenewModalRef.current = showRenewModal;
+  }, [showRenewModal]);
+
+  const openRenewModal = useCallback(
+    (planCode?: string) => {
+      setReqPlanCode(planCode || subscription?.planCode || 'STANDARD');
+      setReqProStores(subscription?.proStoreOption === 5 ? 5 : 3);
+      setReqCycle(subscription?.billingCycle === 'yearly' ? 'yearly' : 'monthly');
+      setShowRenewModal(true);
+    },
+    [subscription]
+  );
+
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
@@ -54,16 +86,16 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
       setSubscription(subRes.subscription);
       setPlans(plansRes.plans || []);
       if (subRes.featureCatalog?.length) setFeatureCatalog(subRes.featureCatalog);
-      if (subRes.subscription?.planCode) {
+      if (!showRenewModalRef.current && subRes.subscription?.planCode) {
         setReqPlanCode(subRes.subscription.planCode);
         if (subRes.subscription.proStoreOption === 5) setReqProStores(5);
       }
     } catch (err: any) {
-      showToast(err?.message || 'Failed to load subscription details', 'error');
+      showToastRef.current(err?.message || 'Failed to load subscription details', 'error');
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -92,6 +124,29 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
     }
   };
 
+  const handleAddonSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!addonTarget) return;
+    setSubmittingAddon(true);
+    try {
+      const res = await requestAddonFeaturePurchase({
+        featureKey: addonTarget.key,
+        billingCycle: addonCycle,
+        paymentRef: addonPaymentRef.trim() || undefined,
+        notes: addonNotes.trim() || undefined,
+      });
+      setSubscription(res.subscription);
+      showToastRef.current(`Add-on request submitted for ${addonTarget.label}.`, 'success');
+      setAddonTarget(null);
+      setAddonPaymentRef('');
+      setAddonNotes('');
+    } catch (err: any) {
+      showToastRef.current(err?.message || 'Failed to request add-on feature', 'error');
+    } finally {
+      setSubmittingAddon(false);
+    }
+  };
+
   if (loading && !subscription) {
     return (
       <div className="card" style={{ padding: '2rem', textAlign: 'center', color: '#64748b' }}>
@@ -101,11 +156,29 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
   }
 
   const history = subscription?.history || [];
+  const isPremiumPlan = String(subscription?.planCode || '').toUpperCase() === 'PREMIUM';
+  const pendingAddonKeys = new Set(
+    history
+      .filter((h) => h.action === 'addon_purchase_requested' && h.paymentStatus === 'pending' && h.metadata?.featureKey)
+      .map((h) => String(h.metadata!.featureKey))
+  );
+  const limits = subscription?.effectiveLimits;
+  const unlimitedProducts = Boolean(subscription?.effectiveFeatures?.unlimited_products) || (limits?.maxProducts ?? 0) >= 999999;
+  const enabledCount = subscription
+    ? featureCatalog.filter((f) => Boolean(subscription.effectiveFeatures?.[f.key])).length
+    : 0;
+  const currentPlanObj = plans.find((p) => p.code === subscription?.planCode || p.id === subscription?.planId);
+  const displayPlanAmountMinor =
+    subscription?.paymentAmountMinor && subscription.paymentAmountMinor > 0
+      ? subscription.paymentAmountMinor
+      : subscription?.billingCycle === 'yearly'
+        ? currentPlanObj?.yearlyPriceMinor
+        : currentPlanObj?.monthlyPriceMinor;
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
       {/* Current Plan Summary Card */}
-      <div className="card" style={{ padding: '1.5rem', borderRadius: '16px', background: '#ffffff', border: '1px solid #e2e8f0' }}>
+      <div className="card" style={{ padding: '1.5rem', borderRadius: '16px', background: '#ffffff', border: '1px solid #e2e8f0', marginTop: '50px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -136,14 +209,14 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
             <button type="button" className="btn btn-secondary" onClick={loadData}>
               <RefreshCw size={14} /> Refresh
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => setShowRenewModal(true)}>
+            <button type="button" className="btn btn-primary" onClick={() => openRenewModal()}>
               <ArrowUpRight size={14} /> Renew / Upgrade Plan
             </button>
           </div>
         </div>
 
         {subscription && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.85rem', marginTop: '1.25rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.85rem', marginTop: '1.25rem' }}>
             <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.85rem' }}>
               <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>Start Date</div>
               <div style={{ fontSize: '0.98rem', fontWeight: 700, marginTop: '4px' }}>{fmtDate(subscription.startDate)}</div>
@@ -182,6 +255,23 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
               <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>Payment Status</div>
               <div style={{ fontSize: '0.98rem', fontWeight: 700, marginTop: '4px', textTransform: 'uppercase' }}>
                 {subscription.paymentStatus}
+              </div>
+            </div>
+            <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.85rem' }}>
+              <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>
+                {subscription.paymentStatus === 'paid' ? 'Paid Amount' : 'Plan Tariff'}
+              </div>
+              <div style={{ fontSize: '0.98rem', fontWeight: 700, marginTop: '4px' }}>
+                {displayPlanAmountMinor ? fmtRupees(displayPlanAmountMinor) : '—'}
+                <span style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 600 }}>
+                  {displayPlanAmountMinor ? ` / ${subscription.billingCycle === 'yearly' ? 'yr' : 'mo'}` : ''}
+                </span>
+              </div>
+            </div>
+            <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.85rem' }}>
+              <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>Payment Ref / TXN ID</div>
+              <div style={{ fontSize: '0.9rem', fontWeight: 700, marginTop: '4px', color: '#334155', wordBreak: 'break-all' }}>
+                {subscription.paymentRef || '—'}
               </div>
             </div>
           </div>
@@ -224,31 +314,234 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
         )}
       </div>
 
+      {/* Plan Capacity Limits & Current Usage */}
+      {subscription && limits && (
+        <div className="card" style={{ padding: '1.25rem 1.5rem', borderRadius: '16px', background: '#ffffff', border: '1px solid #e2e8f0' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Layers size={18} color="#4f46e5" />
+              <h4 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>Plan Capacity &amp; Account Limits</h4>
+            </div>
+            <span style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>
+              Multi-Branch: {subscription.effectiveFeatures?.multi_branch ? 'Enabled' : 'Single Store'}
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))', gap: '0.75rem' }}>
+            {[
+              {
+                label: 'Products DB Limit',
+                value: unlimitedProducts
+                  ? 'Unlimited'
+                  : typeof usageStats?.productsCount === 'number'
+                    ? `${usageStats.productsCount.toLocaleString('en-IN')} / ${limits.maxProducts.toLocaleString('en-IN')}`
+                    : limits.maxProducts.toLocaleString('en-IN'),
+                sub: unlimitedProducts ? 'Unlimited catalog capacity' : 'Active products allowed',
+              },
+              {
+                label: 'Branches Limit',
+                value:
+                  limits.maxBranches >= 999
+                    ? 'Unlimited'
+                    : typeof usageStats?.branchesCount === 'number'
+                      ? `${usageStats.branchesCount} / ${limits.maxBranches}`
+                      : String(limits.maxBranches),
+                sub: subscription.effectiveFeatures?.multi_branch ? 'Multi-branch unlocked' : 'Single store mode',
+              },
+              {
+                label: 'Store Managers',
+                value: limits.maxManagers >= 999 ? 'Unlimited' : String(limits.maxManagers),
+                sub: subscription.effectiveFeatures?.multi_branch ? 'Per workspace' : 'Requires Multi-Branch',
+              },
+              {
+                label: 'Counters / Branch',
+                value: limits.maxCounters >= 999 ? 'Unlimited' : String(limits.maxCounters),
+                sub: 'POS billing terminals',
+              },
+              {
+                label: 'Cashiers / Branch',
+                value: limits.maxCashiers >= 999 ? 'Unlimited' : String(limits.maxCashiers),
+                sub: 'Active cashier logins',
+              },
+              {
+                label: 'Total Users',
+                value: limits.maxUsers >= 999 ? 'Unlimited' : String(limits.maxUsers),
+                sub: 'Staff accounts included',
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                style={{
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '10px',
+                  padding: '0.8rem 0.9rem',
+                  background: '#f8fafc',
+                }}
+              >
+                <div style={{ fontSize: '0.72rem', color: '#64748b', fontWeight: 600 }}>{item.label}</div>
+                <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0f172a', marginTop: '3px' }}>{item.value}</div>
+                <div style={{ fontSize: '0.72rem', color: '#64748b', marginTop: '2px' }}>{item.sub}</div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Included Features */}
       {subscription && (
         <div className="card" style={{ padding: '1.25rem 1.5rem', borderRadius: '16px', background: '#ffffff', border: '1px solid #e2e8f0' }}>
-          <h4 style={{ margin: '0 0 0.75rem', fontSize: '0.96rem', fontWeight: 700 }}>Plan Feature Entitlements</h4>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '0.6rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <ShieldCheck size={18} color="#059669" />
+              <h4 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>Plan Feature Entitlements</h4>
+            </div>
+            <span
+              style={{
+                background: '#eef2ff',
+                color: '#4338ca',
+                padding: '0.2rem 0.65rem',
+                borderRadius: '999px',
+                fontSize: '0.75rem',
+                fontWeight: 700,
+              }}
+            >
+              {enabledCount} / {featureCatalog.length} Enabled
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))', gap: '0.6rem' }}>
             {featureCatalog.map((f) => {
               const enabled = Boolean(subscription.effectiveFeatures?.[f.key]);
+              const showAddonPrice = !enabled && !isPremiumPlan;
+              const addonMinor = Number(
+                subscription.addonPrices?.[f.key] ?? DEFAULT_FEATURE_ADDON_PRICES_MINOR[f.key] ?? 19900
+              );
+              const isAddonPending = showAddonPrice && pendingAddonKeys.has(f.key);
               return (
                 <div
                   key={f.key}
+                  onClick={() => {
+                    if (showAddonPrice && !isAddonPending) {
+                      setAddonTarget(f);
+                      setAddonCycle(subscription.billingCycle === 'yearly' ? 'yearly' : 'monthly');
+                    }
+                  }}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
+                    justifyContent: 'space-between',
                     gap: '8px',
                     padding: '0.55rem 0.75rem',
                     borderRadius: '8px',
                     border: `1px solid ${enabled ? '#a7f3d0' : '#e2e8f0'}`,
                     background: enabled ? '#ecfdf5' : '#f8fafc',
-                    color: enabled ? '#065f46' : '#94a3b8',
+                    color: enabled ? '#065f46' : '#64748b',
                     fontSize: '0.8rem',
                     fontWeight: 600,
+                    cursor: showAddonPrice && !isAddonPending ? 'pointer' : 'default',
+                  }}
+                  title={showAddonPrice && !isAddonPending ? `Click to buy ${f.label} add-on (${fmtRupees(addonMinor)}/mo)` : undefined}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                    {enabled ? <CheckCircle2 size={14} color="#059669" style={{ flexShrink: 0 }} /> : <Lock size={13} color="#94a3b8" style={{ flexShrink: 0 }} />}
+                    <span>{f.label}</span>
+                  </span>
+                  {enabled ? (
+                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#047857', flexShrink: 0 }}>
+                      Active
+                    </span>
+                  ) : showAddonPrice ? (
+                    <span
+                      style={{
+                        fontSize: '0.68rem',
+                        fontWeight: 700,
+                        color: isAddonPending ? '#5b21b6' : '#b45309',
+                        background: isAddonPending ? '#f3e8ff' : '#fef3c7',
+                        border: `1px solid ${isAddonPending ? '#ddd6fe' : '#fde68a'}`,
+                        borderRadius: '999px',
+                        padding: '2px 7px',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {isAddonPending
+                        ? `Pending • ${fmtRupees(addonMinor)}/mo`
+                        : addonMinor > 0
+                          ? `Locked • ${fmtRupees(addonMinor)}/mo`
+                          : 'Locked'}
+                    </span>
+                  ) : (
+                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#b45309', flexShrink: 0 }}>
+                      Locked
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Available Plans Comparison */}
+      {plans.length > 0 && (
+        <div className="card" style={{ padding: '1.25rem 1.5rem', borderRadius: '16px', background: '#ffffff', border: '1px solid #e2e8f0' }}>
+          <h4 style={{ margin: '0 0 0.85rem', fontSize: '0.96rem', fontWeight: 700 }}>Available Plans</h4>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.9rem' }}>
+            {plans.map((p) => {
+              const isCurrent = subscription?.planCode === p.code;
+              const pLimits = p.features?.limits;
+              const pModules = p.features?.modules || {};
+              const unlockedCount = Object.values(pModules).filter(Boolean).length;
+              return (
+                <div
+                  key={p.id}
+                  style={{
+                    border: isCurrent ? '2px solid #4f46e5' : '1px solid #e2e8f0',
+                    borderRadius: '12px',
+                    padding: '1rem',
+                    background: isCurrent ? '#f5f3ff' : '#ffffff',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: '0.75rem',
                   }}
                 >
-                  <CheckCircle2 size={14} />
-                  <span>{f.label}</span>
+                  <div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                      <strong style={{ fontSize: '0.98rem', color: '#0f172a' }}>{p.name}</strong>
+                      {isCurrent && (
+                        <span style={{ background: '#4f46e5', color: '#fff', fontSize: '0.68rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px' }}>
+                          Current
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#0f172a', marginTop: '0.4rem' }}>
+                      {fmtRupees(p.monthlyPriceMinor)}
+                      <span style={{ fontSize: '0.76rem', color: '#64748b', fontWeight: 600 }}> / month</span>
+                      {p.yearlyPriceMinor > 0 && (
+                        <span style={{ fontSize: '0.74rem', color: '#64748b', fontWeight: 600, marginLeft: '6px' }}>
+                          ({fmtRupees(p.yearlyPriceMinor)}/yr)
+                        </span>
+                      )}
+                    </div>
+                    {p.description && (
+                      <p style={{ margin: '0.4rem 0 0', fontSize: '0.78rem', color: '#64748b', lineHeight: 1.4 }}>{p.description}</p>
+                    )}
+                    {pLimits && (
+                      <div style={{ marginTop: '0.6rem', fontSize: '0.76rem', color: '#334155', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        <span>• Branches: <strong>{pLimits.maxBranches >= 999 ? 'Unlimited' : pLimits.maxBranches}</strong></span>
+                        <span>• Counters / Branch: <strong>{pLimits.maxCounters >= 999 ? 'Unlimited' : pLimits.maxCounters}</strong></span>
+                        <span>• Products DB: <strong>{pLimits.maxProducts >= 999999 ? 'Unlimited' : pLimits.maxProducts.toLocaleString('en-IN')}</strong></span>
+                        <span>• Features: <strong>{unlockedCount}</strong> modules unlocked</span>
+                      </div>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className={isCurrent ? 'btn btn-secondary' : 'btn btn-primary'}
+                    style={{ width: '100%' }}
+                    onClick={() => openRenewModal(p.code)}
+                  >
+                    {isCurrent ? 'Renew This Plan' : `Upgrade to ${p.name}`}
+                  </button>
                 </div>
               );
             })}
@@ -284,7 +577,7 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
                   <tr key={h.id}>
                     <td style={{ fontSize: '0.8rem' }}>{fmtDate(h.createdAt)}</td>
                     <td style={{ fontSize: '0.8rem', fontWeight: 600 }}>{h.action.replace(/_/g, ' ')}</td>
-                    <td style={{ fontSize: '0.8rem' }}>{h.newPlanCode || '—'}</td>
+                    <td style={{ fontSize: '0.8rem' }}>{h.metadata?.featureLabel ? `Add-on: ${h.metadata.featureLabel}` : h.newPlanCode || '—'}</td>
                     <td style={{ fontSize: '0.8rem' }}>{h.billingCycle || '—'}</td>
                     <td style={{ fontSize: '0.8rem' }}>{fmtRupees(h.amountMinor)}</td>
                     <td style={{ fontSize: '0.8rem', textTransform: 'uppercase' }}>{h.paymentStatus}</td>
@@ -298,6 +591,60 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast }) => {
           </table>
         </div>
       </div>
+
+      {/* Buy Add-on Feature Modal (Standard / Pro only) */}
+      {addonTarget && subscription && !isPremiumPlan && (() => {
+        const monthlyAddonMinor = Number(
+          subscription.addonPrices?.[addonTarget.key] ?? DEFAULT_FEATURE_ADDON_PRICES_MINOR[addonTarget.key] ?? 19900
+        );
+        const totalAddonMinor = addonCycle === 'yearly' ? monthlyAddonMinor * 12 : monthlyAddonMinor;
+        return (
+          <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.55)', zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+            <form
+              onSubmit={handleAddonSubmit}
+              className="modal-card"
+              style={{ background: '#ffffff', borderRadius: '16px', width: '100%', maxWidth: '480px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 24px 48px rgba(15, 23, 42, 0.22)' }}
+            >
+              <div style={{ padding: '1rem 1.35rem', borderBottom: '1px solid #e2e8f0', flexShrink: 0 }}>
+                <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800 }}>Unlock Add-on Feature</h3>
+              </div>
+              <div style={{ padding: '1.2rem 1.35rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.85rem', background: '#f8fafc' }}>
+                  <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#0f172a' }}>{addonTarget.label}</div>
+                  <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '3px' }}>{addonTarget.description}</div>
+                  <div style={{ marginTop: '0.55rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.84rem' }}>
+                    <span style={{ color: '#475569', fontWeight: 600 }}>{subscription.planCode} Add-on Tariff</span>
+                    <strong style={{ fontSize: '1rem', color: '#3b1e36' }}>
+                      {fmtRupees(totalAddonMinor)} / {addonCycle === 'yearly' ? 'yr' : 'mo'}
+                    </strong>
+                  </div>
+                </div>
+                <div>
+                  <label className="field-label">Billing Cycle</label>
+                  <select className="form-input" style={{ width: '100%' }} value={addonCycle} onChange={(e) => setAddonCycle(e.target.value as 'monthly' | 'yearly')}>
+                    <option value="monthly">Monthly ({fmtRupees(monthlyAddonMinor)}/mo)</option>
+                    <option value="yearly">Yearly ({fmtRupees(monthlyAddonMinor * 12)}/yr)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label">Payment Reference / UPI TXN ID (Optional)</label>
+                  <input type="text" className="form-input" style={{ width: '100%' }} value={addonPaymentRef} onChange={(e) => setAddonPaymentRef(e.target.value)} placeholder="Enter UTR / Transaction ID if paid" />
+                </div>
+                <div>
+                  <label className="field-label">Notes (Optional)</label>
+                  <textarea className="form-input" rows={2} style={{ width: '100%' }} value={addonNotes} onChange={(e) => setAddonNotes(e.target.value)} placeholder="Any remarks for verification..." />
+                </div>
+              </div>
+              <div style={{ padding: '0.85rem 1.35rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '8px', flexShrink: 0, background: '#f8fafc' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setAddonTarget(null)}>Cancel</button>
+                <button type="submit" className="btn btn-primary" disabled={submittingAddon}>
+                  {submittingAddon ? 'Submitting...' : `Request Add-on (${fmtRupees(totalAddonMinor)})`}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Renew / Upgrade Request Modal */}
       {showRenewModal && (

@@ -4457,6 +4457,17 @@ export const requestPlanRenewalOrUpgrade = (payload: {
     body: JSON.stringify(payload),
   });
 
+export const requestAddonFeaturePurchase = (payload: {
+  featureKey: string;
+  billingCycle?: 'monthly' | 'yearly';
+  paymentRef?: string;
+  notes?: string;
+}) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>('/api/subscription/me/addons', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
 export const adminFetchPlans = () =>
   api<{ success: boolean; plans: SubscriptionPlan[]; featureCatalog: PlanFeatureDef[] }>('/api/admin/plans');
 
@@ -4536,6 +4547,19 @@ export const adminUpdateCustomerModuleOverrides = (
     {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }
+  );
+
+export const adminResolveAddonRequest = (
+  tenantId: string,
+  requestId: string,
+  decision: 'approve' | 'reject'
+) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}/addons/${encodeURIComponent(requestId)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ decision }),
     }
   );
 
@@ -4700,6 +4724,314 @@ export const scanPurchaseInvoiceOcr = (payload: {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+
+// ── Wholesale (B2B) Invoices, Khata Ledger & Sales Analysis ─────────────────
+export interface WholesaleInvoiceSummaryDTO {
+  id: string;
+  source?: 'wholesale' | 'legacy';
+  tenantId: string;
+  branchId: string | null;
+  branchName: string | null;
+  number: string;
+  kind?: string;
+  status: string;
+  bdate: string;
+  wholesaleCustomerId: string | null;
+  customerName: string;
+  customerCompanyName: string;
+  customerPhone: string | null;
+  customerGstin: string | null;
+  customerStateCode: string | null;
+  customerStateName: string | null;
+  billingAddress: string | null;
+  shippingAddress: string | null;
+  contactPerson: string | null;
+  placeState: string;
+  intra: boolean;
+  subtotalMinor: number;
+  itemDiscountMinor: number;
+  billDiscountMinor: number;
+  discountMinor: number;
+  taxableMinor: number;
+  cgstMinor: number;
+  sgstMinor: number;
+  igstMinor: number;
+  roundOffMinor: number;
+  totalMinor: number;
+  paidMinor: number;
+  balanceMinor: number;
+  returnedMinor: number;
+  cogsMinor: number;
+  grossProfitMinor: number;
+  paymentStatus: string;
+  paymentTerms: string | null;
+  notes: string | null;
+  voidReason: string | null;
+  voidedAt: string | null;
+  whatsappSendCount: number;
+  lineCount: number;
+  payments: Array<{
+    id?: string;
+    receiptNumber?: string;
+    mode: string;
+    amountMinor: number;
+    reference?: string | null;
+    bdate?: string;
+    paymentKind?: string;
+    createdAt?: string;
+  }>;
+  creditNotes: Array<{
+    id: string;
+    number: string;
+    totalMinor: number;
+    bdate?: string;
+    reason?: string;
+    restock?: boolean;
+    status?: string;
+  }>;
+  createdAt: string;
+}
+
+export interface WholesaleCreditNoteDTO {
+  id: string;
+  wholesaleInvoiceId: string;
+  parentInvoiceNumber: string | null;
+  wholesaleCustomerId: string | null;
+  customerName: string;
+  customerCompanyName: string;
+  customerPhone: string | null;
+  customerGstin: string | null;
+  branchId: string | null;
+  branchName: string | null;
+  returnNumber: string;
+  bdate: string;
+  reason: string;
+  condition: string;
+  restock: boolean;
+  totalQtyMilli: number;
+  taxableMinor: number;
+  cgstMinor: number;
+  sgstMinor: number;
+  igstMinor: number;
+  totalMinor: number;
+  refundAmountMinor: number;
+  refundMode: string | null;
+  balanceAdjustedMinor: number;
+  status: string;
+  createdAt: string;
+}
+
+export interface WholesaleInvoiceDetailDTO {
+  invoice: WholesaleInvoiceSummaryDTO;
+  lines: Array<{
+    id: string;
+    itemId: string | null;
+    name: string;
+    sku: string | null;
+    hsn: string | null;
+    unit: string;
+    qtyMilli: number;
+    sellingPriceMinor: number;
+    costPriceMinor: number;
+    discountMinor: number;
+    taxRateBp: number;
+    taxableMinor: number;
+    cgstMinor: number;
+    sgstMinor: number;
+    igstMinor: number;
+    totalMinor: number;
+    cogsMinor: number;
+    profitMinor: number;
+  }>;
+  payments: Array<{
+    id: string;
+    receiptNumber: string | null;
+    mode: string;
+    amountMinor: number;
+    reference: string | null;
+    note: string | null;
+    bdate: string;
+    paymentKind: string;
+    status: string;
+    createdAt: string;
+  }>;
+  returns: Array<{
+    id: string;
+    returnNumber: string;
+    bdate: string;
+    reason: string;
+    condition: string;
+    restock: boolean;
+    totalQtyMilli: number;
+    totalMinor: number;
+    refundAmountMinor: number;
+    balanceAdjustedMinor: number;
+    lines: Array<{
+      id: string;
+      wholesaleInvoiceLineId: string | null;
+      itemId: string | null;
+      name: string;
+      qtyMilli: number;
+      totalMinor: number;
+      restock: boolean;
+    }>;
+    createdAt: string;
+  }>;
+  customer: WholesaleCustomer | null;
+}
+
+export interface WholesaleAnalyticsDTO {
+  period: { preset: string; from: string | null; to: string | null };
+  kpis: {
+    invoiceCount: number;
+    grossSalesMinor: number;
+    netTaxableMinor: number;
+    cgstMinor: number;
+    sgstMinor: number;
+    igstMinor: number;
+    totalTaxMinor: number;
+    cogsMinor: number;
+    grossProfitMinor: number;
+    collectedMinor: number;
+    periodBalanceMinor: number;
+    outstandingReceivablesMinor: number;
+    returnsMinor: number;
+    creditNotesCount: number;
+  };
+  topBuyers: Array<{
+    customerId: string | null;
+    name: string;
+    companyName: string;
+    gstin: string | null;
+    invoiceCount: number;
+    grossSalesMinor: number;
+    paidMinor: number;
+    balanceMinor: number;
+    grossProfitMinor: number;
+  }>;
+  topSkus: Array<{
+    itemId: string | null;
+    name: string;
+    sku: string | null;
+    hsn: string | null;
+    unit: string;
+    qtyMilli: number;
+    revenueMinor: number;
+    cogsMinor: number;
+    profitMinor: number;
+  }>;
+}
+
+export const fetchWholesaleInvoices = (params?: {
+  datePreset?: string;
+  fromDate?: string;
+  toDate?: string;
+  status?: string;
+  q?: string;
+  branchId?: string;
+  customerId?: string;
+}) => {
+  const sp = new URLSearchParams();
+  if (params?.datePreset) sp.set('datePreset', params.datePreset);
+  if (params?.fromDate) sp.set('fromDate', params.fromDate);
+  if (params?.toDate) sp.set('toDate', params.toDate);
+  if (params?.status) sp.set('status', params.status);
+  if (params?.q) sp.set('q', params.q);
+  if (params?.branchId && params.branchId !== 'all') sp.set('branchId', params.branchId);
+  if (params?.customerId) sp.set('customerId', params.customerId);
+  const qs = sp.toString();
+  return api<{ invoices: WholesaleInvoiceSummaryDTO[]; creditNotes: WholesaleCreditNoteDTO[] }>(
+    `/api/wholesale/invoices${qs ? `?${qs}` : ''}`
+  );
+};
+
+export const fetchWholesaleInvoiceDetail = (id: string) =>
+  api<WholesaleInvoiceDetailDTO>(`/api/wholesale/invoices/${encodeURIComponent(id)}`);
+
+export const createWholesaleInvoice = (payload: any) =>
+  api<{ ok: boolean; invoice: WholesaleInvoiceSummaryDTO }>('/api/wholesale/invoices', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const recordWholesalePayment = (
+  invoiceId: string,
+  payload: { amountMinor: number; mode: string; reference?: string; note?: string; bdate?: string }
+) =>
+  api<{ ok: boolean; payment: { id: string; receiptNumber: string | null; paidMinor: number; balanceMinor: number; paymentStatus: string } }>(
+    `/api/wholesale/invoices/${encodeURIComponent(invoiceId)}/payments`,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+
+export const createWholesaleReturn = (
+  invoiceId: string,
+  payload: {
+    reason: string;
+    condition?: 'resellable' | 'damaged';
+    restock: boolean;
+    refundMode?: 'khata' | 'cash' | 'upi' | 'bank' | 'cheque';
+    refundReference?: string;
+    lines: Array<{ lineId: string; qtyMilli: number }>;
+  }
+) =>
+  api<{ ok: boolean; creditNote: { id: string; returnNumber: string; totalMinor: number; balanceAdjustedMinor: number; cashRefundMinor: number } }>(
+    `/api/wholesale/invoices/${encodeURIComponent(invoiceId)}/returns`,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+
+export const voidWholesaleInvoice = (invoiceId: string, reason?: string) =>
+  api<{ ok: boolean; invoice: { id: string; number: string; status: string } }>(
+    `/api/wholesale/invoices/${encodeURIComponent(invoiceId)}/void`,
+    { method: 'POST', body: JSON.stringify({ reason: reason || 'Voided by admin' }) }
+  );
+
+export const deleteWholesaleInvoice = (invoiceId: string) =>
+  api<{ ok: boolean; deleted: { id: string; number: string } }>(
+    `/api/wholesale/invoices/${encodeURIComponent(invoiceId)}`,
+    { method: 'DELETE' }
+  );
+
+export const downloadWholesaleInvoicePdf = async (
+  invoiceId: string,
+  paper: string = 'wholesale_a4',
+  source: 'wholesale' | 'legacy' = 'wholesale'
+): Promise<DownloadableInvoiceBlob> => {
+  const endpoint =
+    source === 'legacy'
+      ? `/api/invoices/${encodeURIComponent(invoiceId)}/download-pdf?paper=${encodeURIComponent(paper)}`
+      : `/api/wholesale/invoices/${encodeURIComponent(invoiceId)}/download-pdf?paper=${encodeURIComponent(paper)}`;
+  const { blob, filename } = await apiBlob(endpoint);
+  const resBlob = blob as DownloadableInvoiceBlob;
+  resBlob.filename = filename || `Wholesale_Invoice_${invoiceId}.pdf`;
+  return resBlob;
+};
+
+export const trackWholesaleWhatsappShare = (
+  invoiceId: string,
+  payload: { phone?: string; language?: string },
+  source: 'wholesale' | 'legacy' = 'wholesale'
+) =>
+  api<{ ok: boolean; normalizedPhone: string; whatsappUrl?: string; text?: string }>(
+    source === 'legacy'
+      ? `/api/invoices/${encodeURIComponent(invoiceId)}/whatsapp-track`
+      : `/api/wholesale/invoices/${encodeURIComponent(invoiceId)}/whatsapp-track`,
+    { method: 'POST', body: JSON.stringify(payload) }
+  );
+
+export const fetchWholesaleAnalytics = (params?: {
+  datePreset?: string;
+  fromDate?: string;
+  toDate?: string;
+  branchId?: string;
+}) => {
+  const sp = new URLSearchParams();
+  if (params?.datePreset) sp.set('datePreset', params.datePreset);
+  if (params?.fromDate) sp.set('fromDate', params.fromDate);
+  if (params?.toDate) sp.set('toDate', params.toDate);
+  if (params?.branchId && params.branchId !== 'all') sp.set('branchId', params.branchId);
+  const qs = sp.toString();
+  return api<WholesaleAnalyticsDTO>(`/api/wholesale/analytics${qs ? `?${qs}` : ''}`);
+};
 
 
 

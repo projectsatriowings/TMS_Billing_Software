@@ -415,10 +415,92 @@
   padding: 1px 6px;
 }
 
+.pac-req-pill {
+  font-size: 0.65rem;
+  font-weight: 800;
+  color: #b45309;
+  background: #fef3c7;
+  border: 1px solid #fde68a;
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+
+.pac-addon-req-banner {
+  background: #fffbeb;
+  border: 1.5px solid #fcd34d;
+  border-radius: 14px;
+  padding: 0.95rem 1.15rem;
+}
+
+.pac-addon-req-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  background: #ffffff;
+  border: 1px solid #fde68a;
+  border-radius: 10px;
+  padding: 0.65rem 0.85rem;
+}
+
 .pac-feature-sub {
   font-size: 0.71rem;
   color: #64748b;
   margin-top: 2px;
+}
+
+.pac-addon-price-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.42rem;
+  flex-wrap: wrap;
+}
+
+.pac-addon-price-label {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: #4a284b;
+}
+
+.pac-addon-price-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: #faf6fa;
+  border: 1px solid #dfd3df;
+  border-radius: 7px;
+  padding: 2px 6px;
+  font-size: 0.71rem;
+  font-weight: 700;
+  color: #3b1e36;
+}
+
+.pac-addon-price-input {
+  width: 52px;
+  border: none;
+  background: transparent;
+  font-size: 0.75rem;
+  font-weight: 800;
+  color: #1f1620;
+  text-align: right;
+  outline: none;
+  padding: 0;
+}
+
+.pac-free-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.68rem;
+  font-weight: 800;
+  color: #047857;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 999px;
+  padding: 2px 8px;
+  white-space: nowrap;
 }
 
 .pac-switch {

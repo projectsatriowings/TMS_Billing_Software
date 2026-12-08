@@ -8,7 +8,9 @@ import {
   listPlans,
   listSubscriptionHistory,
   manageCustomerSubscription,
+  requestCustomerAddonPurchase,
   requestCustomerPlanChange,
+  resolveCustomerAddonRequest,
   updateCustomerModuleOverrides,
   updatePlan,
 } from '../services/subscriptionService.ts';
@@ -54,6 +56,18 @@ export function registerSubscriptions(r: Router) {
       planId: body.planId,
       planCode: body.planCode,
       proStoreOption: body.proStoreOption,
+      billingCycle: body.billingCycle || 'monthly',
+      paymentRef: body.paymentRef,
+      notes: body.notes,
+    });
+    return { success: true, subscription };
+  });
+
+  r.post('/api/subscription/me/addons', requireUser, async (ctx) => {
+    assertCustomerOwner(ctx.user);
+    const body = ctx.body ?? {};
+    const subscription = await requestCustomerAddonPurchase(ctx.masterDb, ctx, ctx.user!.tenantId, {
+      featureKey: body.featureKey,
       billingCycle: body.billingCycle || 'monthly',
       paymentRef: body.paymentRef,
       notes: body.notes,
@@ -138,6 +152,19 @@ export function registerSubscriptions(r: Router) {
       ctx,
       ctx.params.tenantId,
       ctx.body ?? {}
+    );
+    return { success: true, subscription };
+  });
+
+  r.post('/api/admin/subscriptions/:tenantId/addons/:requestId', requireUser, async (ctx) => {
+    assertDeveloper(ctx.user);
+    const decision = ctx.body?.decision === 'reject' ? 'reject' : 'approve';
+    const subscription = await resolveCustomerAddonRequest(
+      ctx.masterDb,
+      ctx,
+      ctx.params.tenantId,
+      ctx.params.requestId,
+      decision
     );
     return { success: true, subscription };
   });

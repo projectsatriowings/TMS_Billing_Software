@@ -174,6 +174,8 @@ import { WholesaleBillingView } from './components/wholesale/WholesaleBillingVie
 import type { PurchaseInvoiceOcrResult } from './api';
 import {
   Warehouse,
+  BookOpen,
+  TrendingUp,
   LayoutDashboard,
   ShoppingCart,
   Clock,
@@ -376,6 +378,7 @@ export const HIDE_BUSINESS_BAR_TABS = new Set([
   'day-closing',
   'return-reports',
   'notifications',
+  'subscription',
 ]);
 
 // Explicit header titles shown at the left end of the top header bar for the 6 core modules
@@ -398,10 +401,12 @@ export const PAGE_TITLES: Record<string, string> = {
   '/receivables': 'Accounts & Finance',
   '/reports': 'Accounts & Finance',
   '/wholesale': 'Wholesale Billing & B2B Tax Invoices',
+  '/subscription': 'Subscriptions & Plans',
   '/settings': 'Business Configuration & Settings',
 };
 
 export const TAB_PAGE_TITLES: Record<string, string> = {
+  'subscription': 'Subscriptions & Plans',
   'settings': 'Business Configuration & Settings',
   'wholesale': 'Wholesale Billing & B2B Tax Invoices',
   'shifts': 'Cashier Shifts & Day-End Closing',
@@ -806,6 +811,7 @@ export function App() {
     | 'day-closing'
     | 'return-reports'
     | 'notifications'
+    | 'subscription'
   >(() => {
     try {
       const savedTab = localStorage.getItem('app_active_tab') || sessionStorage.getItem('app_active_tab');
@@ -1216,6 +1222,23 @@ export function App() {
     setIsInventoryOpen((prev) => !prev);
   };
 
+  // Wholesale main module dropdown & 3 sub-modules state
+  const [wholesaleSubTab, setWholesaleSubTab] = useState<'billing' | 'ledger' | 'analysis'>('billing');
+  const isWholesaleTabActive = activeTab === 'wholesale';
+  const [isWholesaleOpen, setIsWholesaleOpen] = useState<boolean>(() => isWholesaleTabActive);
+
+  useEffect(() => {
+    if (isWholesaleTabActive) {
+      setIsWholesaleOpen(true);
+    }
+  }, [isWholesaleTabActive]);
+
+  const selectWholesaleSubTab = (sub: 'billing' | 'ledger' | 'analysis') => {
+    setWholesaleSubTab(sub);
+    setIsWholesaleOpen(true);
+    setActiveTab('wholesale');
+  };
+
   // Auth inputs
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [email, setEmail] = useState('demo@billing.local');
@@ -1535,7 +1558,7 @@ export function App() {
         setActiveSettingsTab('Developer Dashboard');
       }
     } else {
-      if (devOnlyTabs.has(activeSettingsTab)) {
+      if (devOnlyTabs.has(activeSettingsTab) || activeSettingsTab === 'My Subscription') {
         setActiveSettingsTab('General');
       } else if (!isDeveloperMode && (activeSettingsTab === 'Module Management' || activeSettingsTab === 'Payment Integrations')) {
         setActiveSettingsTab('General');
@@ -3180,8 +3203,7 @@ export function App() {
   const openUpgradePlan = useCallback(
     (featureLabel?: string) => {
       setLockedTooltip(null);
-      setActiveTab('settings');
-      setActiveSettingsTab('My Subscription');
+      setActiveTab('subscription');
       if (featureLabel) {
         showToast(`${featureLabel} requires a plan upgrade or Developer access override.`, 'info');
       }
@@ -10027,27 +10049,83 @@ export function App() {
                 );
               })()}
 
-              {/* 2b. Wholesale Billing (Traditional A4 Tax Invoices) - STRICTLY ADMIN ONLY */}
+              {/* 2b. Wholesale (Main Module with 3 Sub-Modules) - STRICTLY ADMIN ONLY */}
               {user?.role !== 'cashier' && isModuleVisible('wholesale') && (() => {
                 const unlocked = isPlanFeatureUnlocked('wholesale');
                 return (
-                  <button
-                    type="button"
-                    className={`sidebar-nav-item ${activeTab === 'wholesale' ? 'active' : ''} ${!unlocked ? 'locked-plan' : ''}`}
-                    onClick={() => (unlocked ? setActiveTab('wholesale') : openUpgradePlan('Wholesale Billing'))}
-                    title={unlocked ? 'Wholesale Billing (B2B Tax Invoices)' : 'Upgrade Plan'}
-                    {...lockedHoverProps(unlocked)}
-                  >
-                    <span className="nav-icon">
-                      <Warehouse size={20} strokeWidth={2.2} />
-                    </span>
-                    <span className="nav-text">Wholesale Billing</span>
-                    {!unlocked && (
-                      <span className="nav-right-slot">
-                        <Crown size={15} className="nav-plan-crown" />
+                  <>
+                    <button
+                      type="button"
+                      className={`sidebar-nav-item ${isWholesaleTabActive ? 'has-active-child' : ''} ${isWholesaleOpen && !isWholesaleTabActive ? 'open-highlight' : ''} ${!unlocked ? 'locked-plan' : ''}`}
+                      onClick={() => {
+                        if (!unlocked) {
+                          openUpgradePlan('Wholesale Billing');
+                          return;
+                        }
+                        if (isSidebarCollapsed) {
+                          setIsSidebarCollapsed(false);
+                        }
+                        setIsWholesaleOpen((prev) => !prev);
+                      }}
+                      aria-expanded={isWholesaleOpen}
+                      title={unlocked ? 'Wholesale (Billing, Khata Ledger & Sales Analysis)' : 'Upgrade Plan'}
+                      {...lockedHoverProps(unlocked)}
+                    >
+                      <span className="nav-icon">
+                        <Warehouse size={20} strokeWidth={2.2} />
                       </span>
+                      <span className="nav-text">Wholesale</span>
+                      <span className="nav-right-slot">
+                        {!unlocked ? (
+                          <Crown size={15} className="nav-plan-crown" />
+                        ) : (
+                          <span className={`sidebar-chevron ${isWholesaleOpen ? 'open' : ''}`} aria-hidden="true">
+                            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <polyline points="6 9 12 15 18 9" />
+                            </svg>
+                          </span>
+                        )}
+                      </span>
+                    </button>
+
+                    {unlocked && !isSidebarCollapsed && isWholesaleOpen && (
+                      <div className="sidebar-sub-items">
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale' && wholesaleSubTab === 'billing' ? 'active' : ''}`}
+                          onClick={() => selectWholesaleSubTab('billing')}
+                          title="Wholesale B2B Billing"
+                        >
+                          <span className="nav-icon">
+                            <ShoppingCart size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Wholesale Billing</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale' && wholesaleSubTab === 'ledger' ? 'active' : ''}`}
+                          onClick={() => selectWholesaleSubTab('ledger')}
+                          title="Wholesale Invoices & Khata Ledger"
+                        >
+                          <span className="nav-icon">
+                            <BookOpen size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Invoices</span>
+                        </button>
+                        <button
+                          type="button"
+                          className={`sidebar-nav-item ${activeTab === 'wholesale' && wholesaleSubTab === 'analysis' ? 'active' : ''}`}
+                          onClick={() => selectWholesaleSubTab('analysis')}
+                          title="Wholesale Sales Analysis"
+                        >
+                          <span className="nav-icon">
+                            <TrendingUp size={16} strokeWidth={2.2} />
+                          </span>
+                          <span className="nav-text">Sales Analysis</span>
+                        </button>
+                      </div>
                     )}
-                  </button>
+                  </>
                 );
               })()}
 
@@ -10723,6 +10801,37 @@ export function App() {
                   </button>
                 );
               })()}
+              {!isDeveloperUser && user.role !== 'cashier' && (() => {
+                const planRaw = String(customerSubscription?.planCode || 'STANDARD').toUpperCase();
+                const planLabel = planRaw === 'PRO' ? 'Pro' : planRaw === 'PREMIUM' ? 'Premium' : 'Standard';
+                return (
+                  <button
+                    type="button"
+                    className={`sidebar-action-row-btn ${activeTab === 'subscription' ? 'active' : ''}`}
+                    onClick={() => setActiveTab('subscription')}
+                    title="Subscriptions & Plans"
+                    aria-label="Subscriptions & Plans"
+                  >
+                    <span className="action-row-icon">
+                      <Crown size={16} strokeWidth={2.2} />
+                    </span>
+                    <span style={{ flex: 1, textAlign: 'left', lineHeight: 1.2 }}>Subscriptions &amp; Plans</span>
+                    <span
+                      style={{
+                        background: '#ede9fe',
+                        color: '#5b21b6',
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        fontSize: '0.68rem',
+                        fontWeight: 700,
+                        flexShrink: 0,
+                      }}
+                    >
+                      {planLabel}
+                    </span>
+                  </button>
+                );
+              })()}
               {!isDeveloperUser && user.role !== 'cashier' && isModuleVisible('settings') && (
                 <button
                   type="button"
@@ -10985,8 +11094,12 @@ export function App() {
               </div>
             ) : displayTab === 'wholesale' || activeTab === 'wholesale' ? (
               <div className="top-wholesale-header-left">
-                <h1 className="top-wholesale-title" title="Wholesale Billing & B2B Tax Invoices">
-                  Wholesale Billing &amp; B2B Tax Invoices
+                <h1 className="top-wholesale-title" title="Wholesale B2B Module">
+                  {wholesaleSubTab === 'ledger'
+                    ? 'Wholesale — Invoices'
+                    : wholesaleSubTab === 'analysis'
+                    ? 'Wholesale — Sales Analysis'
+                    : 'Wholesale — B2B Billing'}
                 </h1>
               </div>
             ) : displayTab === 'settings' || activeTab === 'settings' ? (
@@ -15248,6 +15361,8 @@ export function App() {
                   items={items}
                   branches={branches}
                   selectedBranch={selectedBranchScope}
+                  activeSubTab={wholesaleSubTab}
+                  onSubTabChange={setWholesaleSubTab}
                   onRefreshData={async () => {
                     loadParties();
                     loadItems();
@@ -17802,6 +17917,16 @@ export function App() {
               );
             })()}
 
+            {/* TAB: SUBSCRIPTIONS & PLANS MODULE */}
+            {!isDeveloperUser && user?.role !== 'cashier' && displayTab === 'subscription' && (
+              <div className="tab-content-wrapper">
+                <SubscriptionManagementView
+                  showToast={showToast}
+                  usageStats={{ productsCount: activeProductCount, branchesCount: branches.length }}
+                />
+              </div>
+            )}
+
             {/* TAB 6: SETTINGS & BUSINESS CONFIGURATION PACKS */}
             {user?.role !== 'cashier' && displayTab === 'settings' && (
               <div className="settings-page-wrapper">
@@ -17828,15 +17953,6 @@ export function App() {
                   >
                     General
                   </button>
-                  {isSuperAdminUser && (
-                    <button
-                      type="button"
-                      className={`mm-tab-item ${activeSettingsTab === 'My Subscription' ? 'active' : ''}`}
-                      onClick={() => setActiveSettingsTab('My Subscription')}
-                    >
-                      My Subscription
-                    </button>
-                  )}
                   {isSuperAdminUser && isDeveloperMode && (
                     <button
                       type="button"
@@ -17896,8 +18012,6 @@ export function App() {
                       showToast={(msg, type) => showToast(msg, type)}
                     />
                   )
-                ) : activeSettingsTab === 'My Subscription' ? (
-                  <SubscriptionManagementView showToast={(msg, type) => showToast(msg, type)} />
                 ) : isDeveloperMode && isSuperAdminUser && activeSettingsTab === 'Module Management' ? (
                   <ModuleManagementView
                     onModuleAccessUpdated={(newCfg) => setModuleAccessConfig(newCfg)}
@@ -28491,8 +28605,8 @@ export function App() {
           </div>
         )}
 
-        {/* Trial Ended Blocking Screen (when trial has ended and client is outside My Subscription) */}
-        {isTrialEndedForClient && !(activeTab === 'settings' && activeSettingsTab === 'My Subscription') && (
+        {/* Trial Ended Blocking Screen (when trial has ended and client is outside Subscription module) */}
+        {isTrialEndedForClient && activeTab !== 'subscription' && (
           <div
             className="modal-overlay"
             style={{

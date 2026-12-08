@@ -68,6 +68,32 @@ export const PLAN_FEATURES: PlanFeatureDef[] = [
   { key: 'user_management', label: 'User & Branch Management', description: 'Manage staff credentials, counters & role permissions', category: 'Administration', moduleKey: 'user-management' },
 ];
 
+export const DEFAULT_FEATURE_ADDON_PRICES_MINOR: Record<string, number> = {
+  dashboard: 9900,
+  pos: 19900,
+  items: 14900,
+  phone_scanner: 14900,
+  camera_scanner: 14900,
+  customer_screen: 19900,
+  wholesale: 49900,
+  customers: 19900,
+  barcode: 19900,
+  photo_to_excel: 39900,
+  inventory: 24900,
+  stock_transfer: 29900,
+  stock_reports: 19900,
+  purchases: 24900,
+  suppliers: 14900,
+  accounts: 29900,
+  expenses: 14900,
+  gst_filing: 49900,
+  promotions: 19900,
+  loyalty: 24900,
+  advanced_reports: 29900,
+  sales_analysis: 29900,
+  user_management: 24900,
+};
+
 export interface PlanLimits {
   maxBranches: number;
   maxCounters: number;
@@ -80,6 +106,7 @@ export interface PlanLimits {
 export interface PlanFeaturesPayload {
   modules: Record<string, boolean>;
   limits: PlanLimits;
+  addonPrices?: Record<string, number>;
 }
 
 export interface SubscriptionPlan {
@@ -118,9 +145,21 @@ export interface SubscriptionHistoryEntry {
   performedBy?: string | null;
   performedByName?: string | null;
   notes?: string | null;
+  metadata?: Record<string, any>;
   createdAt: string;
   shopName?: string | null;
   ownerName?: string | null;
+}
+
+export interface PendingAddonRequest {
+  id: string;
+  featureKey: string;
+  featureLabel: string;
+  amountMinor: number;
+  billingCycle: string;
+  paymentRef?: string | null;
+  notes?: string | null;
+  createdAt: string;
 }
 
 export interface CustomerSubscription {
@@ -146,6 +185,8 @@ export interface CustomerSubscription {
   limitOverrides?: Partial<PlanLimits>;
   effectiveFeatures: Record<string, boolean>;
   effectiveLimits: PlanLimits;
+  addonPrices?: Record<string, number>;
+  pendingAddonRequests?: PendingAddonRequest[];
   isExpired: boolean;
   isAccessGranted: boolean;
   remainingDays: number;
@@ -232,6 +273,7 @@ export const DEFAULT_PLAN_DEFINITIONS: Array<{
         maxProducts: 3000,
         maxUsers: 5,
       },
+      addonPrices: { ...DEFAULT_FEATURE_ADDON_PRICES_MINOR },
     },
   },
   {
@@ -282,6 +324,7 @@ export const DEFAULT_PLAN_DEFINITIONS: Array<{
         maxProducts: 25000,
         maxUsers: 25,
       },
+      addonPrices: { ...DEFAULT_FEATURE_ADDON_PRICES_MINOR },
     },
   },
   {
@@ -332,6 +375,7 @@ export const DEFAULT_PLAN_DEFINITIONS: Array<{
         maxProducts: 999999,
         maxUsers: 999,
       },
+      addonPrices: {},
     },
   },
 ];
@@ -348,7 +392,7 @@ const LEGACY_FEATURE_ALIASES: Record<string, string[]> = {
   user_management: ['user-management'],
 };
 
-export function normalizePlanFeatures(raw: any): PlanFeaturesPayload {
+export function normalizePlanFeatures(raw: any, planCodeHint?: string | null): PlanFeaturesPayload {
   let obj = raw;
   if (typeof raw === 'string') {
     try { obj = JSON.parse(raw); } catch { obj = {}; }
@@ -357,6 +401,7 @@ export function normalizePlanFeatures(raw: any): PlanFeaturesPayload {
   // Support both { modules, limits } and flat { pos: true, ... } shapes
   const rawModules = obj.modules && typeof obj.modules === 'object' ? obj.modules : obj;
   const rawLimits = obj.limits && typeof obj.limits === 'object' ? obj.limits : {};
+  const rawAddonPrices = obj.addonPrices && typeof obj.addonPrices === 'object' ? obj.addonPrices : {};
   const isHigherTierFallback = Boolean(rawModules.photo_to_excel || rawModules.multi_branch || Number(rawLimits.maxProducts ?? 0) >= 25000);
   const stdModules = DEFAULT_PLAN_DEFINITIONS[0].features.modules;
 
@@ -393,7 +438,21 @@ export function normalizePlanFeatures(raw: any): PlanFeaturesPayload {
     maxProducts: Number(rawLimits.maxProducts ?? 3000),
     maxUsers: Number(rawLimits.maxUsers ?? 5),
   };
-  return { modules, limits };
+
+  const upperCode = String(planCodeHint || '').toUpperCase();
+  const isPremium = upperCode === 'PREMIUM';
+  const addonPrices: Record<string, number> = {};
+  if (!isPremium) {
+    for (const f of PLAN_FEATURES) {
+      const rawVal = rawAddonPrices[f.key];
+      if (typeof rawVal === 'number' && Number.isFinite(rawVal) && rawVal >= 0) {
+        addonPrices[f.key] = Math.round(rawVal);
+      } else {
+        addonPrices[f.key] = DEFAULT_FEATURE_ADDON_PRICES_MINOR[f.key] ?? 19900;
+      }
+    }
+  }
+  return { modules, limits, addonPrices };
 }
 
 export function getRemainingDays(expiryDateIso: string | null | undefined, nowMs = Date.now()): number {

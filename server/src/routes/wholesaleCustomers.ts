@@ -47,10 +47,13 @@ export function registerWholesaleCustomers(r: Router) {
     let sql = `
       SELECT
         wc.*,
-        COALESCE(
+        (COALESCE(
+          (SELECT SUM(wi.balance_minor) FROM wholesale_invoices wi WHERE wi.wholesale_customer_id = wc.id AND wi.tenant_id = wc.tenant_id AND wi.status = 'posted'),
+          0
+        ) + COALESCE(
           (SELECT SUM(i.balance_minor) FROM invoices i WHERE (i.wholesale_customer_id = wc.id OR i.party_id = wc.id) AND i.tenant_id = wc.tenant_id AND i.status = 'posted'),
           0
-        )::bigint AS unpaid_invoices_minor
+        ))::bigint AS unpaid_invoices_minor
       FROM wholesale_customers wc
       WHERE wc.tenant_id = ?
     `;
@@ -82,10 +85,13 @@ export function registerWholesaleCustomers(r: Router) {
     const row = await ctx.db.one(
       `SELECT
         wc.*,
-        COALESCE(
+        (COALESCE(
+          (SELECT SUM(wi.balance_minor) FROM wholesale_invoices wi WHERE wi.wholesale_customer_id = wc.id AND wi.tenant_id = wc.tenant_id AND wi.status = 'posted'),
+          0
+        ) + COALESCE(
           (SELECT SUM(i.balance_minor) FROM invoices i WHERE (i.wholesale_customer_id = wc.id OR i.party_id = wc.id) AND i.tenant_id = wc.tenant_id AND i.status = 'posted'),
           0
-        )::bigint AS unpaid_invoices_minor
+        ))::bigint AS unpaid_invoices_minor
       FROM wholesale_customers wc
       WHERE wc.id = ? AND wc.tenant_id = ?`,
       [ctx.params.id, tenantId]

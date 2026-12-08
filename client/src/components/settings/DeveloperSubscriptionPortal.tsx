@@ -750,6 +750,11 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
                               {sub.requestedProStoreOption ? ` (${sub.requestedProStoreOption})` : ''}
                             </span>
                           )}
+                          {(sub.pendingAddonRequests?.length ?? 0) > 0 && (
+                            <span className="badge" style={{ background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', fontSize: '0.7rem' }}>
+                              Add-on Req: {sub.pendingAddonRequests!.map((a) => `${a.featureLabel} (${fmtRupees(a.amountMinor)})`).join(', ')}
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td>
@@ -913,6 +918,9 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
               <option value="subscription_expired">Subscription Expired</option>
               <option value="payment_verified_activated">Payment Verified &amp; Activated</option>
               <option value="renewal_upgrade_requested">Renewal/Upgrade Requested</option>
+              <option value="addon_purchase_requested">Add-on Requested</option>
+              <option value="addon_purchase_approved">Add-on Approved</option>
+              <option value="addon_purchase_rejected">Add-on Rejected</option>
               <option value="subscription_suspended">Suspended</option>
               <option value="module_overrides_updated">Module Overrides Updated</option>
             </select>
@@ -954,7 +962,10 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
                       </td>
                       <td><span className="badge" style={{ background: '#f1f5f9', color: '#0f172a' }}>{h.action}</span></td>
                       <td style={{ fontSize: '0.8rem' }}>
-                        {h.previousPlanCode || '—'} → <strong>{h.newPlanCode || '—'}</strong>
+                        {h.metadata?.featureLabel
+                          ? `Add-on: ${h.metadata.featureLabel}`
+                          : `${h.previousPlanCode || '—'} → `}
+                        {!h.metadata?.featureLabel && <strong>{h.newPlanCode || '—'}</strong>}
                       </td>
                       <td>
                         <div>{fmtRupees(h.amountMinor)}</div>

@@ -2,13 +2,14 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import {
   adminFetchSubscriptions,
   adminUpdateCustomerModuleOverrides,
+  adminResolveAddonRequest,
   adminUpdatePlan,
   type CustomerSubscription,
   type SubscriptionPlan,
   type PlanFeatureDef,
   type PlanLimits,
 } from '../../api';
-import { PLAN_FEATURES, normalizePlanFeatures } from '../../../../shared/plans.ts';
+import { PLAN_FEATURES, DEFAULT_FEATURE_ADDON_PRICES_MINOR, normalizePlanFeatures } from '../../../../shared/plans.ts';
 import {
   Sliders,
   Shield,
@@ -46,6 +47,7 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
 
   // Plan Matrix state
   const [draftPlanModules, setDraftPlanModules] = useState<Record<string, Record<string, boolean>>>({});
+  const [draftPlanAddonPrices, setDraftPlanAddonPrices] = useState<Record<string, Record<string, number>>>({});
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
 
@@ -66,10 +68,14 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
       }
 
       const matrix: Record<string, Record<string, boolean>> = {};
+      const addonPricesMap: Record<string, Record<string, number>> = {};
       for (const p of pls) {
-        matrix[p.id] = { ...normalizePlanFeatures(p.features).modules };
+        const norm = normalizePlanFeatures(p.features, p.code);
+        matrix[p.id] = { ...norm.modules };
+        addonPricesMap[p.id] = { ...(norm.addonPrices || {}) };
       }
       setDraftPlanModules(matrix);
+      setDraftPlanAddonPrices(addonPricesMap);
     } catch (err: any) {
       showToastRef.current(err?.message || 'Failed to load Plan Access Control data', 'error');
     } finally {
@@ -99,6 +105,14 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
   const selectedCustomer = useMemo(
     () => subscriptions.find((s) => s.tenantId === selectedTenantId) || null,
     [subscriptions, selectedTenantId]
+  );
+
+  const selectedCustomerPlan = useMemo(
+    () =>
+      selectedCustomer
+        ? plans.find((p) => p.id === selectedCustomer.planId || p.code === selectedCustomer.planCode) || null
+        : null,
+    [plans, selectedCustomer]
   );
 
   useEffect(() => {
@@ -230,6 +244,24 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
         limitOverrides: cleanedLimitOverrides,
         notes: 'Updated from Plan & Client Access Control',
       });
+      // Also persist any edited add-on prices for Standard / Pro plan
+      if (selectedCustomerPlan && selectedCustomerPlan.code !== 'PREMIUM') {
+        const currentAddon = normalizePlanFeatures(selectedCustomerPlan.features, selectedCustomerPlan.code).addonPrices || {};
+        const draftAddon = draftPlanAddonPrices[selectedCustomerPlan.id] || {};
+        const addonChanged = featureCatalog.some(
+          (f) => Number(draftAddon[f.key] ?? currentAddon[f.key] ?? 0) !== Number(currentAddon[f.key] ?? 0)
+        );
+        if (addonChanged) {
+          const existing = normalizePlanFeatures(selectedCustomerPlan.features, selectedCustomerPlan.code);
+          await adminUpdatePlan(selectedCustomerPlan.id, {
+            features: {
+              modules: draftPlanModules[selectedCustomerPlan.id] || existing.modules,
+              limits: existing.limits,
+              addonPrices: draftAddon,
+            },
+          });
+        }
+      }
       if (res?.subscription) {
         setSubscriptions((prev) =>
           prev.map((s) => (s.tenantId === selectedCustomer.tenantId ? res.subscription : s))
@@ -271,18 +303,65 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
   const handleSavePlanMatrix = async (plan: SubscriptionPlan) => {
     setSaving(true);
     try {
-      const existing = normalizePlanFeatures(plan.features);
+      const existing = normalizePlanFeatures(plan.features, plan.code);
+      const nextAddonPrices =
+        plan.code === 'PREMIUM'
+          ? {}
+          : draftPlanAddonPrices[plan.id] || existing.addonPrices || { ...DEFAULT_FEATURE_ADDON_PRICES_MINOR };
       await adminUpdatePlan(plan.id, {
         features: {
           modules: draftPlanModules[plan.id] || existing.modules,
           limits: existing.limits,
+          addonPrices: nextAddonPrices,
         },
       });
-      showToastRef.current(`Updated feature matrix for ${plan.name}`, 'success');
+      showToastRef.current(`Updated features & add-on prices for ${plan.name}`, 'success');
       window.dispatchEvent(new Event('subscription_updated'));
       void loadData();
     } catch (err: any) {
       showToastRef.current(err?.message || 'Failed to save plan matrix', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSavePlanAddonPricesOnly = async () => {
+    if (!selectedCustomerPlan || selectedCustomerPlan.code === 'PREMIUM') return;
+    await handleSavePlanMatrix(selectedCustomerPlan);
+  };
+
+  const setAddonPriceRupees = (planId: string, featureKey: string, rupeesRaw: string) => {
+    const parsed = parseFloat(rupeesRaw);
+    const minor = Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 100) : 0;
+    setDraftPlanAddonPrices((prev) => ({
+      ...prev,
+      [planId]: {
+        ...(prev[planId] || {}),
+        [featureKey]: minor,
+      },
+    }));
+  };
+
+  const handleResolveAddon = async (requestId: string, featureLabel: string, decision: 'approve' | 'reject') => {
+    if (!selectedCustomer) return;
+    setSaving(true);
+    try {
+      const res = await adminResolveAddonRequest(selectedCustomer.tenantId, requestId, decision);
+      if (res?.subscription) {
+        setSubscriptions((prev) =>
+          prev.map((s) => (s.tenantId === selectedCustomer.tenantId ? res.subscription : s))
+        );
+      }
+      showToastRef.current(
+        decision === 'approve'
+          ? `Approved & enabled ${featureLabel} for ${selectedCustomer.shopName}`
+          : `Rejected ${featureLabel} add-on request`,
+        decision === 'approve' ? 'success' : 'info'
+      );
+      window.dispatchEvent(new Event('subscription_updated'));
+      void loadData();
+    } catch (err: any) {
+      showToastRef.current(err?.message || 'Failed to resolve add-on request', 'error');
     } finally {
       setSaving(false);
     }
@@ -385,6 +464,7 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
                 filteredCustomers.map((c) => {
                   const active = c.tenantId === selectedTenantId;
                   const customCount = getCustomCountForCustomer(c);
+                  const pendingAddonCount = c.pendingAddonRequests?.length || 0;
                   return (
                     <button
                       key={c.tenantId}
@@ -394,9 +474,14 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
                         <span className="pac-client-name">{c.shopName}</span>
-                        {customCount > 0 && (
-                          <span className="pac-custom-pill">{customCount} Custom</span>
-                        )}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                          {pendingAddonCount > 0 && (
+                            <span className="pac-req-pill">{pendingAddonCount} Add-on</span>
+                          )}
+                          {customCount > 0 && (
+                            <span className="pac-custom-pill">{customCount} Custom</span>
+                          )}
+                        </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
                         <span className="pac-plan-mini-pill">{formatPlanLabel(c.planCode)}</span>
@@ -456,6 +541,58 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
                   </button>
                 </div>
               </div>
+
+              {/* Pending Add-on Purchase Requests for Selected Customer */}
+              {(selectedCustomer.pendingAddonRequests?.length ?? 0) > 0 && (
+                <div className="pac-addon-req-banner">
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.55rem', flexWrap: 'wrap', gap: '0.4rem' }}>
+                    <strong style={{ fontSize: '0.88rem', color: '#78350f' }}>
+                      Pending Add-on Requests ({selectedCustomer.pendingAddonRequests!.length})
+                    </strong>
+                    <span style={{ fontSize: '0.74rem', color: '#92400e' }}>
+                      Approve to unlock immediately or Reject
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    {selectedCustomer.pendingAddonRequests!.map((req) => (
+                      <div key={req.id} className="pac-addon-req-item">
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontWeight: 800, fontSize: '0.84rem', color: '#0f172a' }}>
+                            {req.featureLabel}{' '}
+                            <span style={{ color: '#3b1e36', fontWeight: 700 }}>
+                              (₹{Math.round(req.amountMinor / 100).toLocaleString('en-IN')} / {req.billingCycle === 'yearly' ? 'yr' : 'mo'})
+                            </span>
+                          </div>
+                          <div style={{ fontSize: '0.74rem', color: '#64748b', marginTop: '2px' }}>
+                            {req.paymentRef ? `Ref: ${req.paymentRef} • ` : ''}
+                            {req.notes || 'Requested from client subscription portal'}
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '0.45rem', flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            className="pac-btn-primary"
+                            style={{ padding: '0.38rem 0.75rem', fontSize: '0.75rem' }}
+                            disabled={saving}
+                            onClick={() => handleResolveAddon(req.id, req.featureLabel, 'approve')}
+                          >
+                            <Check size={13} /> Approve &amp; Enable
+                          </button>
+                          <button
+                            type="button"
+                            className="pac-btn-outline"
+                            style={{ padding: '0.38rem 0.7rem', fontSize: '0.75rem', color: '#b91c1c', borderColor: '#fecaca' }}
+                            disabled={saving}
+                            onClick={() => handleResolveAddon(req.id, req.featureLabel, 'reject')}
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Card 1: Branch, Product DB & Staff Capacity */}
               <div className="pac-card">
@@ -729,15 +866,30 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
                     <Layers size={17} color="#3b1e36" />
                     <span>Feature &amp; Module Toggles ({enabledFeatureCount}/{featureCatalog.length} enabled)</span>
                   </div>
-                  <button
-                    type="button"
-                    className="pac-btn-outline"
-                    style={{ padding: '0.42rem 0.8rem', fontSize: '0.78rem' }}
-                    onClick={handleEnableAllFeatures}
-                    disabled={saving}
-                  >
-                    Enable All Features
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    {selectedCustomerPlan?.code === 'PREMIUM' ? (
+                      <span className="pac-free-pill">Premium: All Add-ons Free</span>
+                    ) : selectedCustomerPlan ? (
+                      <button
+                        type="button"
+                        className="pac-btn-outline"
+                        style={{ padding: '0.42rem 0.8rem', fontSize: '0.78rem' }}
+                        onClick={handleSavePlanAddonPricesOnly}
+                        disabled={saving}
+                      >
+                        <Save size={13} /> Save {formatPlanLabel(selectedCustomerPlan.code)} Prices
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="pac-btn-outline"
+                      style={{ padding: '0.42rem 0.8rem', fontSize: '0.78rem' }}
+                      onClick={handleEnableAllFeatures}
+                      disabled={saving}
+                    >
+                      Enable All Features
+                    </button>
+                  </div>
                 </div>
 
                 {groupedFeatures.map(([cat, catFeatures]) => (
@@ -748,16 +900,44 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
                         const baseVal = Boolean(selectedPlanBase.modules[f.key]);
                         const hasOverride = typeof draftOverrides[f.key] === 'boolean' && draftOverrides[f.key] !== baseVal;
                         const effectiveVal = typeof draftOverrides[f.key] === 'boolean' ? draftOverrides[f.key] : baseVal;
+                        const isPremiumPlan = selectedCustomerPlan?.code === 'PREMIUM';
+                        const addonMinor = selectedCustomerPlan
+                          ? draftPlanAddonPrices[selectedCustomerPlan.id]?.[f.key] ?? DEFAULT_FEATURE_ADDON_PRICES_MINOR[f.key] ?? 19900
+                          : 0;
+                        const addonRupees = Math.round(addonMinor / 100);
+                        const isRequested = Boolean(
+                          selectedCustomer?.pendingAddonRequests?.some((r) => r.featureKey === f.key)
+                        );
                         return (
-                          <div key={f.key} className={`pac-feature-tile ${hasOverride ? 'override' : ''}`}>
+                          <div key={f.key} className={`pac-feature-tile ${hasOverride || isRequested ? 'override' : ''}`}>
                             <div style={{ minWidth: 0, flex: 1 }}>
                               <div className="pac-feature-title-row">
                                 <span className="pac-feature-title">{f.label}</span>
                                 {hasOverride && <span className="pac-override-pill">Override</span>}
+                                {isRequested && <span className="pac-req-pill">Requested</span>}
                               </div>
                               <div className="pac-feature-sub">
                                 Plan default: {baseVal ? 'On' : 'Off'}
+                                {isPremiumPlan && ' • Free in Premium'}
                               </div>
+                              {!isPremiumPlan && selectedCustomerPlan && (
+                                <div className="pac-addon-price-row">
+                                  <span className="pac-addon-price-label">Add-on Price:</span>
+                                  <span className="pac-addon-price-box">
+                                    <span>₹</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="1"
+                                      className="pac-addon-price-input"
+                                      aria-label={`${f.label} add-on price`}
+                                      value={addonRupees}
+                                      onChange={(e) => setAddonPriceRupees(selectedCustomerPlan.id, f.key, e.target.value)}
+                                    />
+                                    <span>/mo</span>
+                                  </span>
+                                </div>
+                              )}
                             </div>
                             <button
                               type="button"
@@ -837,22 +1017,44 @@ export const PlanAccessControlView: React.FC<Props> = ({ showToast }) => {
                         </td>
                         {plans.map((p) => {
                           const on = Boolean(draftPlanModules[p.id]?.[f.key]);
+                          const isPremium = p.code === 'PREMIUM';
+                          const addonMinor = draftPlanAddonPrices[p.id]?.[f.key] ?? DEFAULT_FEATURE_ADDON_PRICES_MINOR[f.key] ?? 19900;
+                          const addonRupees = Math.round(addonMinor / 100);
                           return (
                             <td key={p.id} style={{ textAlign: 'center' }}>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={on}
-                                className={`pac-switch ${on ? 'on' : ''}`}
-                                onClick={() =>
-                                  setDraftPlanModules((prev) => ({
-                                    ...prev,
-                                    [p.id]: { ...(prev[p.id] || {}), [f.key]: !on },
-                                  }))
-                                }
-                              >
-                                <span className="pac-switch-thumb" />
-                              </button>
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={on}
+                                  className={`pac-switch ${on ? 'on' : ''}`}
+                                  onClick={() =>
+                                    setDraftPlanModules((prev) => ({
+                                      ...prev,
+                                      [p.id]: { ...(prev[p.id] || {}), [f.key]: !on },
+                                    }))
+                                  }
+                                >
+                                  <span className="pac-switch-thumb" />
+                                </button>
+                                {isPremium ? (
+                                  <span className="pac-free-pill">Free</span>
+                                ) : (
+                                  <span className="pac-addon-price-box" title="Add-on price when locked">
+                                    <span>₹</span>
+                                    <input
+                                      type="number"
+                                      min={0}
+                                      step="1"
+                                      className="pac-addon-price-input"
+                                      aria-label={`${p.code} ${f.label} add-on price`}
+                                      value={addonRupees}
+                                      onChange={(e) => setAddonPriceRupees(p.id, f.key, e.target.value)}
+                                    />
+                                    <span>/mo</span>
+                                  </span>
+                                )}
+                              </div>
                             </td>
                           );
                         })}

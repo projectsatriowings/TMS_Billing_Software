@@ -537,3 +537,95 @@ test('9. Product DB limit locks POST /api/items & new bulk imports when unlimite
   );
   assert.equal(item2Allowed.status, 200, JSON.stringify(item2Allowed.body));
 });
+
+test('10. Developer add-on price fixing for Standard/Pro, free on Premium, and client add-on request', async () => {
+  assert.ok(createdTenantId && ownerToken && devToken);
+
+  // Set tenant active on STANDARD with Wholesale disabled
+  const stdActive = await api(
+    'PUT',
+    `/api/admin/subscriptions/${createdTenantId}`,
+    {
+      planCode: 'STANDARD',
+      status: 'active',
+      paymentStatus: 'paid',
+      expiryDate: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    },
+    devToken
+  );
+  assert.equal(stdActive.status, 200, JSON.stringify(stdActive.body));
+
+  // Developer sets custom add-on price ₹599/mo for wholesale on Standard plan
+  const plansList = await api('GET', '/api/admin/plans', undefined, devToken);
+  assert.equal(plansList.status, 200);
+  const stdPlan = plansList.body.plans.find((p: any) => p.code === 'STANDARD');
+  const premPlan = plansList.body.plans.find((p: any) => p.code === 'PREMIUM');
+  assert.ok(stdPlan && premPlan);
+  assert.deepEqual(premPlan.features.addonPrices, {});
+
+  const updPlan = await api(
+    'PUT',
+    `/api/admin/plans/${stdPlan.id}`,
+    {
+      features: {
+        ...stdPlan.features,
+        modules: { ...stdPlan.features.modules, wholesale: false },
+        addonPrices: { ...(stdPlan.features.addonPrices || {}), wholesale: 59900 },
+      },
+    },
+    devToken
+  );
+  assert.equal(updPlan.status, 200, JSON.stringify(updPlan.body));
+  assert.equal(updPlan.body.plan.features.addonPrices.wholesale, 59900);
+
+  // Client fetches /api/subscription/me -> sees wholesale locked with ₹599/mo add-on price
+  const meStd = await api('GET', '/api/subscription/me', undefined, ownerToken);
+  assert.equal(meStd.status, 200);
+  assert.equal(meStd.body.subscription.effectiveFeatures.wholesale, false);
+  assert.equal(meStd.body.subscription.addonPrices.wholesale, 59900);
+
+  // Client requests Wholesale add-on purchase
+  const addonReq = await api(
+    'POST',
+    '/api/subscription/me/addons',
+    { featureKey: 'wholesale', billingCycle: 'monthly', paymentRef: 'UTR-ADDON-599' },
+    ownerToken
+  );
+  assert.equal(addonReq.status, 200, JSON.stringify(addonReq.body));
+  const addonEntry = addonReq.body.subscription.history.find((h: any) => h.action === 'addon_purchase_requested');
+  assert.ok(addonEntry);
+  assert.equal(addonEntry.amountMinor, 59900);
+  assert.equal(addonEntry.metadata.featureKey, 'wholesale');
+
+  // Developer sees pendingAddonRequests in /api/admin/subscriptions and can approve & unlock in 1 click
+  const adminListWithAddon = await api('GET', '/api/admin/subscriptions', undefined, devToken);
+  assert.equal(adminListWithAddon.status, 200);
+  const subWithPending = adminListWithAddon.body.subscriptions.find((s: any) => s.tenantId === createdTenantId);
+  assert.ok(subWithPending?.pendingAddonRequests?.some((a: any) => a.featureKey === 'wholesale'));
+
+  const approveAddon = await api(
+    'POST',
+    `/api/admin/subscriptions/${createdTenantId}/addons/${addonEntry.id}`,
+    { decision: 'approve' },
+    devToken
+  );
+  assert.equal(approveAddon.status, 200, JSON.stringify(approveAddon.body));
+  assert.equal(approveAddon.body.subscription.effectiveFeatures.wholesale, true);
+  assert.equal(approveAddon.body.subscription.pendingAddonRequests.length, 0);
+
+  // Switch tenant to PREMIUM -> all features unlocked & addonPrices empty (free)
+  const premActive = await api(
+    'PUT',
+    `/api/admin/subscriptions/${createdTenantId}`,
+    {
+      planCode: 'PREMIUM',
+      status: 'active',
+      paymentStatus: 'paid',
+      expiryDate: new Date(Date.now() + 30 * 86400_000).toISOString(),
+    },
+    devToken
+  );
+  assert.equal(premActive.status, 200);
+  assert.deepEqual(premActive.body.subscription.addonPrices, {});
+  assert.equal(premActive.body.subscription.effectiveFeatures.wholesale, true);
+});

@@ -7,9 +7,11 @@ import {
   computeEffectiveSubscriptionState,
   DEFAULT_PLAN_DEFINITIONS,
   normalizePlanFeatures,
+  PLAN_FEATURES,
   type BillingCycle,
   type CustomerSubscription,
   type PaymentStatus,
+  type PendingAddonRequest,
   type PlanLimits,
   type SubscriptionHistoryEntry,
   type SubscriptionPlan,
@@ -26,15 +28,16 @@ export function invalidateSubscriptionCache(tenantId: string) {
 }
 
 function formatPlanRow(r: any): SubscriptionPlan {
+  const code = String(r.code || '').toUpperCase();
   return {
     id: r.id,
-    code: String(r.code || '').toUpperCase(),
+    code,
     name: r.name,
     description: r.description ?? '',
     monthlyPriceMinor: Number(r.monthlyPriceMinor ?? r.monthly_price_minor ?? 0),
     yearlyPriceMinor: Number(r.yearlyPriceMinor ?? r.yearly_price_minor ?? 0),
     durationDays: Number(r.durationDays ?? r.duration_days ?? 30),
-    features: normalizePlanFeatures(r.features),
+    features: normalizePlanFeatures(r.features, code),
     active: r.active !== false,
     sortOrder: Number(r.sortOrder ?? r.sort_order ?? 0),
     createdAt: r.createdAt ?? r.created_at,
@@ -72,17 +75,38 @@ function formatHistoryRow(r: any): SubscriptionHistoryEntry {
     performedBy: r.performedBy ?? r.performed_by ?? null,
     performedByName: r.performedByName ?? r.performed_by_name ?? null,
     notes: r.notes ?? null,
+    metadata: parseJsonObj(r.metadata),
     createdAt: r.createdAt ?? r.created_at,
     shopName: r.shopName ?? r.shop_name ?? null,
     ownerName: r.ownerName ?? r.owner_name ?? null,
   };
 }
 
-function formatSubscriptionRow(r: any, history?: SubscriptionHistoryEntry[]): CustomerSubscription {
-  const planFeatures = normalizePlanFeatures(r.planFeatures ?? r.plan_features ?? r.features);
+function formatPendingAddonRow(r: any): PendingAddonRequest {
+  const meta = parseJsonObj(r.metadata);
+  const featureKey = String(meta.featureKey || '');
+  const def = PLAN_FEATURES.find((f) => f.key === featureKey);
+  return {
+    id: r.id,
+    featureKey,
+    featureLabel: String(meta.featureLabel || def?.label || featureKey),
+    amountMinor: Number(r.amountMinor ?? r.amount_minor ?? 0),
+    billingCycle: String(r.billingCycle ?? r.billing_cycle ?? meta.billingCycle ?? 'monthly'),
+    paymentRef: r.paymentRef ?? r.payment_ref ?? null,
+    notes: r.notes ?? null,
+    createdAt: r.createdAt ?? r.created_at,
+  };
+}
+
+function formatSubscriptionRow(
+  r: any,
+  history?: SubscriptionHistoryEntry[],
+  pendingAddonRequests?: PendingAddonRequest[]
+): CustomerSubscription {
+  const planCode = String(r.planCode ?? r.plan_code ?? r.subscriptionPlan ?? r.subscription_plan ?? 'STANDARD').toUpperCase();
+  const planFeatures = normalizePlanFeatures(r.planFeatures ?? r.plan_features ?? r.features, planCode);
   const moduleOverrides = parseJsonObj(r.moduleOverrides ?? r.module_overrides);
   const limitOverrides = parseJsonObj(r.limitOverrides ?? r.limit_overrides) as Partial<PlanLimits>;
-  const planCode = String(r.planCode ?? r.plan_code ?? r.subscriptionPlan ?? r.subscription_plan ?? 'STANDARD').toUpperCase();
   const proStoreOption = r.proStoreOption ?? r.pro_store_option ?? null;
   const startDate = r.startDate ?? r.start_date ?? new Date().toISOString();
   const expiryDate = r.expiryDate ?? r.expiry_date ?? new Date(Date.now() + 30 * 86400_000).toISOString();
@@ -123,6 +147,8 @@ function formatSubscriptionRow(r: any, history?: SubscriptionHistoryEntry[]): Cu
     limitOverrides,
     effectiveFeatures: computed.effectiveFeatures,
     effectiveLimits: computed.effectiveLimits,
+    addonPrices: planCode === 'PREMIUM' ? {} : planFeatures.addonPrices || {},
+    pendingAddonRequests: pendingAddonRequests ?? [],
     isExpired: computed.isExpired,
     isAccessGranted: computed.isAccessGranted,
     remainingDays: computed.remainingDays,
@@ -329,7 +355,7 @@ export async function createPlan(db: DB, _ctx: any, body: any): Promise<Subscrip
   const code = String(body.code || '').trim().toUpperCase();
   const name = String(body.name || '').trim();
   if (!code || !name) throw bad('Plan code and name are required.', 'VALIDATION');
-  const features = normalizePlanFeatures(body.features);
+  const features = normalizePlanFeatures(body.features, code);
   const id = body.id ? String(body.id) : `plan_${code.toLowerCase().replace(/[^a-z0-9_]/g, '_')}`;
   await db.exec(
     `INSERT INTO subscription_plans
@@ -360,8 +386,15 @@ export async function updatePlan(db: DB, _ctx: any, idOrCode: string, body: any)
   );
   if (!existing) throw notFound('Subscription plan');
 
-  const currentFeatures = normalizePlanFeatures(existing.features);
-  const nextFeatures = body.features ? normalizePlanFeatures(body.features) : currentFeatures;
+  const planCode = String(existing.code || '').toUpperCase();
+  const currentFeatures = normalizePlanFeatures(existing.features, planCode);
+  const mergedRawFeatures = body.features
+    ? {
+        ...body.features,
+        addonPrices: body.features.addonPrices !== undefined ? body.features.addonPrices : currentFeatures.addonPrices,
+      }
+    : null;
+  const nextFeatures = mergedRawFeatures ? normalizePlanFeatures(mergedRawFeatures, planCode) : currentFeatures;
   const nextName = body.name !== undefined ? String(body.name).trim() : existing.name;
   const nextDesc = body.description !== undefined ? String(body.description) : existing.description;
   const nextMonthly = body.monthlyPriceMinor !== undefined ? Math.max(0, Number(body.monthlyPriceMinor)) : Number(existing.monthlyPriceMinor ?? existing.monthly_price_minor ?? 0);
@@ -521,7 +554,18 @@ export async function getTenantSubscription(
     history = hRows.map(formatHistoryRow);
   }
 
-  const formatted = formatSubscriptionRow(row, history);
+  const pendingRows = await masterDb.query<any>(
+    `SELECT id, tenant_id, billing_cycle, amount_minor, payment_ref, notes, metadata, created_at
+     FROM subscription_history
+     WHERE tenant_id = ? AND action = 'addon_purchase_requested' AND payment_status = 'pending'
+     ORDER BY created_at DESC`,
+    [tenantId]
+  );
+  const pendingAddons = pendingRows
+    .map(formatPendingAddonRow)
+    .filter((a) => Boolean(a.featureKey));
+
+  const formatted = formatSubscriptionRow(row, history, pendingAddons);
   if (!opts.includeHistory) {
     subCache.set(tenantId, { sub: formatted, ts: Date.now() });
   }
@@ -570,7 +614,24 @@ export async function listAllCustomerSubscriptions(
     [DEVELOPER_PLATFORM_TENANT_ID]
   );
 
-  let items = rows.map((r) => formatSubscriptionRow(r));
+  const pendingRows = await masterDb.query<any>(
+    `SELECT id, tenant_id, billing_cycle, amount_minor, payment_ref, notes, metadata, created_at
+     FROM subscription_history
+     WHERE action = 'addon_purchase_requested' AND payment_status = 'pending'
+     ORDER BY created_at DESC`
+  );
+  const pendingByTenant = new Map<string, PendingAddonRequest[]>();
+  for (const pr of pendingRows) {
+    const tId = String(pr.tenantId ?? pr.tenant_id ?? '');
+    if (!tId) continue;
+    const item = formatPendingAddonRow(pr);
+    if (!item.featureKey) continue;
+    const arr = pendingByTenant.get(tId) || [];
+    arr.push(item);
+    pendingByTenant.set(tId, arr);
+  }
+
+  let items = rows.map((r) => formatSubscriptionRow(r, undefined, pendingByTenant.get(String(r.tenantId ?? r.tenant_id)) || []));
 
   if (filters.plan && filters.plan !== 'ALL') {
     const p = filters.plan.toUpperCase();
@@ -837,6 +898,100 @@ export async function updateCustomerModuleOverrides(
         body.notes ? String(body.notes) : 'Updated per-customer feature overrides',
       ]
     );
+
+    // Clear any matching pending add-on requests when Developer directly enables them via toggles
+    for (const [k, v] of Object.entries(moduleOverrides)) {
+      if (v === true) {
+        await q.exec(
+          `UPDATE subscription_history
+           SET payment_status = 'paid'
+           WHERE tenant_id = ?
+             AND action = 'addon_purchase_requested'
+             AND payment_status = 'pending'
+             AND metadata->>'featureKey' = ?`,
+          [tenantId, k]
+        );
+      }
+    }
+  });
+
+  invalidateSubscriptionCache(tenantId);
+  return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
+}
+
+export async function resolveCustomerAddonRequest(
+  masterDb: DB,
+  ctx: any,
+  tenantId: string,
+  requestId: string,
+  decision: 'approve' | 'reject'
+): Promise<CustomerSubscription> {
+  const existing = await getTenantSubscription(masterDb, tenantId, { skipCache: true });
+  const reqRow = await masterDb.one<any>(
+    `SELECT * FROM subscription_history
+     WHERE id = ? AND tenant_id = ? AND action = 'addon_purchase_requested'
+     LIMIT 1`,
+    [requestId, tenantId]
+  );
+  if (!reqRow) throw notFound('Add-on request');
+
+  const meta = parseJsonObj(reqRow.metadata);
+  const featureKey = String(meta.featureKey || '').trim();
+  const featureDef = PLAN_FEATURES.find((f) => f.key === featureKey);
+  const featureLabel = String(meta.featureLabel || featureDef?.label || featureKey);
+  const amountMinor = Number(reqRow.amountMinor ?? reqRow.amount_minor ?? 0);
+  const cycle = String(reqRow.billingCycle ?? reqRow.billing_cycle ?? 'monthly');
+  const paymentRef = reqRow.paymentRef ?? reqRow.payment_ref ?? null;
+
+  await masterDb.tx(async (q) => {
+    if (decision === 'approve' && featureKey) {
+      const nextOverrides: Record<string, boolean> = {
+        ...(existing.moduleOverrides || {}),
+        [featureKey]: true,
+      };
+      await q.exec(
+        `UPDATE customer_subscriptions
+         SET module_overrides = ?::jsonb, updated_at = now()
+         WHERE tenant_id = ?`,
+        [j(nextOverrides), tenantId]
+      );
+    }
+
+    await q.exec(
+      `UPDATE subscription_history
+       SET payment_status = ?
+       WHERE id = ?`,
+      [decision === 'approve' ? 'paid' : 'failed', requestId]
+    );
+
+    await q.exec(
+      `INSERT INTO subscription_history
+        (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+         previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+         performed_by, performed_by_name, notes, metadata)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
+      [
+        newId('subh'),
+        existing.id,
+        tenantId,
+        existing.customerUserId ?? null,
+        decision === 'approve' ? 'addon_purchase_approved' : 'addon_purchase_rejected',
+        existing.planId,
+        existing.planId,
+        existing.status,
+        existing.status,
+        cycle,
+        amountMinor,
+        decision === 'approve' ? 'paid' : 'failed',
+        paymentRef,
+        ctx?.user?.id ?? null,
+        ctx?.user?.name ?? 'Developer',
+        decision === 'approve'
+          ? `Approved & enabled add-on: ${featureLabel}`
+          : `Rejected add-on request: ${featureLabel}`,
+        j({ ...meta, featureKey, featureLabel, requestId }),
+      ]
+    );
   });
 
   invalidateSubscriptionCache(tenantId);
@@ -888,6 +1043,67 @@ export async function requestCustomerPlanChange(
       ]
     );
   });
+
+  invalidateSubscriptionCache(tenantId);
+  return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
+}
+
+export async function requestCustomerAddonPurchase(
+  masterDb: DB,
+  ctx: any,
+  tenantId: string,
+  body: any
+): Promise<CustomerSubscription> {
+  const featureKey = String(body.featureKey || '').trim();
+  const featureDef = PLAN_FEATURES.find((f) => f.key === featureKey);
+  if (!featureDef) throw bad('Invalid add-on feature key.', 'VALIDATION');
+
+  const existing = await getTenantSubscription(masterDb, tenantId, { skipCache: true });
+  if (existing.planCode === 'PREMIUM') {
+    throw bad('All modules and features are already included free on the Premium plan.', 'VALIDATION');
+  }
+  if (existing.effectiveFeatures?.[featureKey]) {
+    throw bad(`${featureDef.label} is already active on your plan.`, 'VALIDATION');
+  }
+
+  const cycle = body.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+  const unitPriceMinor = Math.max(0, Number(existing.addonPrices?.[featureKey] ?? 0));
+  const amountMinor = cycle === 'yearly' ? unitPriceMinor * 12 : unitPriceMinor;
+  const paymentRef = body.paymentRef ? String(body.paymentRef).trim() : null;
+  const notes = body.notes
+    ? String(body.notes).trim()
+    : `Add-on purchase request: ${featureDef.label} (${cycle})`;
+
+  await masterDb.exec(
+    `INSERT INTO subscription_history
+      (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+       previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+       performed_by, performed_by_name, notes, metadata)
+     VALUES (?, ?, ?, ?, 'addon_purchase_requested', ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?::jsonb)`,
+    [
+      newId('subh'),
+      existing.id,
+      tenantId,
+      ctx?.user?.id ?? null,
+      existing.planId,
+      existing.planId,
+      existing.status,
+      existing.status,
+      cycle,
+      amountMinor,
+      paymentRef,
+      ctx?.user?.id ?? null,
+      ctx?.user?.name ?? 'Customer Owner',
+      notes,
+      j({
+        featureKey,
+        featureLabel: featureDef.label,
+        unitPriceMinor,
+        billingCycle: cycle,
+        planCode: existing.planCode,
+      }),
+    ]
+  );
 
   invalidateSubscriptionCache(tenantId);
   return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
