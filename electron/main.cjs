@@ -74,8 +74,23 @@ function getSavedConfig() {
   return {};
 }
 
+function getCurrentInstallKey() {
+  try {
+    if (!app.isPackaged) return 'dev';
+    const stat = fs.statSync(process.execPath);
+    return `${app.getVersion()}:${Math.floor(stat.mtimeMs)}:${stat.size}`;
+  } catch {
+    return String(app.getVersion() || 'packaged');
+  }
+}
+
 function isDesktopOnboarded() {
-  return Boolean(getSavedConfig().onboarded);
+  const cfg = getSavedConfig();
+  if (!cfg.onboarded) return false;
+  if (app.isPackaged) {
+    return cfg.onboardedInstallKey === getCurrentInstallKey();
+  }
+  return true;
 }
 
 function markDesktopOnboarded() {
@@ -85,7 +100,16 @@ function markDesktopOnboarded() {
     fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
     fs.writeFileSync(
       cfgPath,
-      JSON.stringify({ ...existing, onboarded: true, updatedAt: new Date().toISOString() }, null, 2)
+      JSON.stringify(
+        {
+          ...existing,
+          onboarded: true,
+          onboardedInstallKey: getCurrentInstallKey(),
+          updatedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      )
     );
     return true;
   } catch (err) {
@@ -328,11 +352,15 @@ async function createWindow() {
   const isDev = process.env.ELECTRON_DEV === 'true' || !app.isPackaged;
   const rawTargetUrl = getSavedServerUrl();
   const hasExplicitHash = rawTargetUrl.includes('#');
-  const targetUrl = !isDesktopOnboarded() && !hasExplicitHash
-    ? `${rawTargetUrl.replace(/\/$/, '')}/#register`
-    : rawTargetUrl;
+  const firstOpen = !isDesktopOnboarded();
+  let targetUrl = rawTargetUrl;
+  if (firstOpen && !hasExplicitHash) {
+    const base = rawTargetUrl.replace(/#.*$/, '');
+    const sep = base.includes('?') ? '&' : '?';
+    targetUrl = `${base}${sep}desktopFirstOpen=1#register`;
+  }
 
-  logToFile(`Target URL: ${targetUrl}, onboarded: ${isDesktopOnboarded()}, isDev: ${isDev}, isPackaged: ${app.isPackaged}`);
+  logToFile(`Target URL: ${targetUrl}, onboarded: ${!firstOpen}, isDev: ${isDev}, isPackaged: ${app.isPackaged}`);
 
   // Handle connection errors gracefully
   mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
@@ -415,6 +443,8 @@ ipcMain.handle('get-server-url', () => getSavedServerUrl());
 ipcMain.handle('save-server-url', (event, url) => saveServerUrl(url));
 
 ipcMain.handle('mark-onboarded', () => markDesktopOnboarded());
+
+ipcMain.handle('is-first-open', () => !isDesktopOnboarded());
 
 ipcMain.handle('get-printers', async () => {
   if (!mainWindow) return [];

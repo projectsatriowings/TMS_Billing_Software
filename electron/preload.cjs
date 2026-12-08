@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getServerUrl: () => ipcRenderer.invoke('get-server-url'),
   saveServerUrl: (url) => ipcRenderer.invoke('save-server-url', url),
   markOnboarded: () => ipcRenderer.invoke('mark-onboarded'),
+  isFirstOpen: () => ipcRenderer.invoke('is-first-open'),
   getPrinters: () => ipcRenderer.invoke('get-printers'),
   printReceipt: (options) => ipcRenderer.invoke('print-receipt', options),
   shareBillWhatsApp: (options) => ipcRenderer.invoke('share-bill-whatsapp', options),

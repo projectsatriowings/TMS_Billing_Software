@@ -2811,6 +2811,7 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE customer_subscriptions ADD COLUMN IF NOT EXISTS payment_ref TEXT`,
       `ALTER TABLE customer_subscriptions ADD COLUMN IF NOT EXISTS module_overrides JSONB NOT NULL DEFAULT '{}'::jsonb`,
       `ALTER TABLE customer_subscriptions ADD COLUMN IF NOT EXISTS limit_overrides JSONB NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE customer_subscriptions ADD COLUMN IF NOT EXISTS addon_price_overrides JSONB NOT NULL DEFAULT '{}'::jsonb`,
       `ALTER TABLE customer_subscriptions DROP CONSTRAINT IF EXISTS customer_subscriptions_status_check`,
       `ALTER TABLE customer_subscriptions ADD CONSTRAINT customer_subscriptions_status_check CHECK (status IN ('new','pending_payment','payment_verified','provisioning','active','trial','expired','suspended','cancelled','provisioning_failed'))`,
       `ALTER TABLE customer_subscriptions DROP CONSTRAINT IF EXISTS customer_subscriptions_payment_status_check`,

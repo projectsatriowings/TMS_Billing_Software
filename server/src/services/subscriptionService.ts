@@ -107,6 +107,13 @@ function formatSubscriptionRow(
   const planFeatures = normalizePlanFeatures(r.planFeatures ?? r.plan_features ?? r.features, planCode);
   const moduleOverrides = parseJsonObj(r.moduleOverrides ?? r.module_overrides);
   const limitOverrides = parseJsonObj(r.limitOverrides ?? r.limit_overrides) as Partial<PlanLimits>;
+  const rawPriceOv = parseJsonObj(r.addonPriceOverrides ?? r.addon_price_overrides);
+  const addonPriceOverrides: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rawPriceOv)) {
+    if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+      addonPriceOverrides[k] = Math.round(v);
+    }
+  }
   const proStoreOption = r.proStoreOption ?? r.pro_store_option ?? null;
   const startDate = r.startDate ?? r.start_date ?? new Date().toISOString();
   const expiryDate = r.expiryDate ?? r.expiry_date ?? new Date(Date.now() + 30 * 86400_000).toISOString();
@@ -123,6 +130,11 @@ function formatSubscriptionRow(
     moduleOverrides,
     limitOverrides,
   });
+
+  const effectiveAddonPrices: Record<string, number> =
+    planCode === 'PREMIUM'
+      ? {}
+      : { ...(planFeatures.addonPrices || {}), ...addonPriceOverrides };
 
   return {
     id: r.id,
@@ -145,9 +157,10 @@ function formatSubscriptionRow(
     paymentRef: r.paymentRef ?? r.payment_ref ?? null,
     moduleOverrides,
     limitOverrides,
+    addonPriceOverrides,
     effectiveFeatures: computed.effectiveFeatures,
     effectiveLimits: computed.effectiveLimits,
-    addonPrices: planCode === 'PREMIUM' ? {} : planFeatures.addonPrices || {},
+    addonPrices: effectiveAddonPrices,
     pendingAddonRequests: pendingAddonRequests ?? [],
     isExpired: computed.isExpired,
     isAccessGranted: computed.isAccessGranted,
@@ -871,12 +884,25 @@ export async function updateCustomerModuleOverrides(
       ? body.limitOverrides
       : existing.limitOverrides || {};
 
+  const addonPriceOverrides: Record<string, number> = {};
+  if (!body.resetToDefaults) {
+    const srcPrices =
+      body.addonPriceOverrides && typeof body.addonPriceOverrides === 'object'
+        ? body.addonPriceOverrides
+        : existing.addonPriceOverrides || {};
+    for (const [k, v] of Object.entries(srcPrices)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) {
+        addonPriceOverrides[k] = Math.round(v);
+      }
+    }
+  }
+
   await masterDb.tx(async (q) => {
     await q.exec(
       `UPDATE customer_subscriptions
-       SET module_overrides = ?::jsonb, limit_overrides = ?::jsonb, updated_at = now()
+       SET module_overrides = ?::jsonb, limit_overrides = ?::jsonb, addon_price_overrides = ?::jsonb, updated_at = now()
        WHERE tenant_id = ?`,
-      [j(moduleOverrides), j(limitOverrides), tenantId]
+      [j(moduleOverrides), j(limitOverrides), j(addonPriceOverrides), tenantId]
     );
 
     await q.exec(
