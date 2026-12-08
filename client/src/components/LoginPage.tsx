@@ -165,12 +165,25 @@ export const LoginPage: React.FC<LoginPageProps> = ({
     return () => window.removeEventListener('appinstalled', installedHandler);
   }, []);
 
+  const triggerDownload = (url: string, filename: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  };
+
+  const handleDownloadZip = () => {
+    triggerDownload('/api/download/desktop-zip', 'A2Z-Billing-Windows-Setup.zip');
+  };
+
   const handleDownloadInstaller = () => {
-    window.location.href = '/api/download/desktop';
+    triggerDownload('/api/download/desktop', 'A2Z Setup 0.1.0.exe');
   };
 
   const handleDownloadApk = () => {
-    window.location.href = '/api/download/android';
+    triggerDownload('/api/download/android', 'A2Z-Billing.apk');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -588,7 +601,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', marginTop: '0.25rem' }}>
               <button
                 type="button"
-                onClick={handleDownloadInstaller}
+                onClick={handleDownloadZip}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -604,7 +617,28 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                   cursor: 'pointer',
                 }}
               >
-                <span>Download Windows Installer (.exe)</span>
+                <span>Download Windows Setup (.zip — Recommended)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadInstaller}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '0.55rem',
+                  padding: '0.72rem 1rem',
+                  borderRadius: '12px',
+                  background: '#FAF6FA',
+                  color: '#49364A',
+                  border: '1.5px solid #D9CBD9',
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <span>Direct Windows Installer (.exe)</span>
               </button>
 
               <button
