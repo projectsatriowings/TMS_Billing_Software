@@ -1,6 +1,22 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Store,
+  User as UserIcon,
+  Lock,
+  Eye,
+  EyeOff,
+  Sparkles,
+  ShieldCheck,
+  Crown,
+  CreditCard,
+  ArrowLeft,
+  ChevronDown,
+  ChevronRight,
+  Check,
+} from 'lucide-react';
 import { BUSINESS_TYPES_META } from './businessTypes';
 import { STATES } from '../../../shared/states';
+import { DEFAULT_PLAN_DEFINITIONS, type SubscriptionPlan } from '../../../shared/plans';
 import { api, setToken, type User, type Shop, type CustomerSubscription } from '../api';
 import './auth/registerWizard.css';
 
@@ -11,29 +27,10 @@ interface RegisterWizardProps {
   onNavigateLogin: () => void;
 }
 
-const PLAN_CARDS = [
-  {
-    code: 'STANDARD' as const,
-    title: 'Standard',
-    price: '₹999 / mo',
-    badge: 'Single Store',
-    summary: '1 Store · 3 Counters · 3,000 Products · POS & GST',
-  },
-  {
-    code: 'PRO' as const,
-    title: 'Pro',
-    price: '₹2,499 / mo',
-    badge: 'Multi-Store',
-    summary: '3 or 5 Stores · Stock Transfers · Wholesale · Vision OCR',
-  },
-  {
-    code: 'PREMIUM' as const,
-    title: 'Premium',
-    price: '₹4,999 / mo',
-    badge: 'Enterprise',
-    summary: 'Unlimited Stores & Products · Dedicated Neon DB · Priority AI OCR',
-  },
-];
+function fmtRupeesCompact(minor: number): string {
+  const r = Math.round(Number(minor || 0) / 100);
+  return `₹${r.toLocaleString('en-IN')}`;
+}
 
 export const RegisterWizard: React.FC<RegisterWizardProps> = ({
   initialBusinessType = 'retail',
@@ -41,24 +38,30 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
   onBackToHome,
   onNavigateLogin,
 }) => {
+  const [step, setStep] = useState<1 | 2>(1);
   const [error, setError] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [showPassword, setShowPassword] = useState<boolean>(false);
   const [showMoreOptions, setShowMoreOptions] = useState<boolean>(false);
 
-  // Essential Quick-Start Fields (optimized for trial users)
+  // Essential Store & Owner fields
   const [businessName, setBusinessName] = useState('');
   const [ownerName, setOwnerName] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
   const [ownerEmail, setOwnerEmail] = useState('');
   const [password, setPassword] = useState('');
 
-  // Trial enabled by default so desktop/trial users get instant access without friction
+  // Checked by default -> 7-Day Free Trial; Unchecking opens Plan selection inline
   const [startTrial, setStartTrial] = useState<boolean>(true);
-
-  // Optional Details (collapsed under "More Options")
-  const [selectedPlan, setSelectedPlan] = useState<'STANDARD' | 'PRO' | 'PREMIUM'>('STANDARD');
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
+  const [selectedPlan, setSelectedPlan] = useState<'STANDARD' | 'PRO' | 'PREMIUM'>('PRO');
   const [proStoreOption, setProStoreOption] = useState<3 | 5>(3);
+
+  // Paid Step 2 optional payment reference
+  const [paymentRef, setPaymentRef] = useState('');
+  const [paymentNotes, setPaymentNotes] = useState('');
+
+  // Optional Store Configuration
   const [businessType, setBusinessType] = useState<string>(initialBusinessType || 'retail');
   const [businessAddress, setBusinessAddress] = useState('');
   const [stateCode, setStateCode] = useState('33');
@@ -66,45 +69,106 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
   const [invoicePrefix, setInvoicePrefix] = useState('INV');
   const [language, setLanguage] = useState<'en' | 'ta' | 'hi'>('en');
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
+  // Dynamic plans from backend (with fallback to defaults)
+  const [plans, setPlans] = useState<SubscriptionPlan[]>(() =>
+    DEFAULT_PLAN_DEFINITIONS.map((p) => ({
+      ...p,
+      active: true,
+    }))
+  );
 
-    if (!businessName.trim()) return setError('Shop / Business Name is required.');
-    if (!ownerName.trim()) return setError('Your Name is required.');
+  useEffect(() => {
+    let active = true;
+    api<{ success: boolean; plans: SubscriptionPlan[] }>('/api/auth/plans')
+      .then((res) => {
+        if (active && Array.isArray(res?.plans) && res.plans.length > 0) {
+          setPlans(res.plans);
+        }
+      })
+      .catch(() => {
+        // Fallback plans already populated
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const planCards = useMemo(() => {
+    const order = ['STANDARD', 'PRO', 'PREMIUM'] as const;
+    return order.map((code) => {
+      const found = plans.find((p) => String(p.code).toUpperCase() === code);
+      const fallback = DEFAULT_PLAN_DEFINITIONS.find((p) => p.code === code)!;
+      const p = found || { ...fallback, active: true };
+      const priceMinor = billingCycle === 'yearly' ? p.yearlyPriceMinor : p.monthlyPriceMinor;
+      const subtitle =
+        code === 'STANDARD'
+          ? '1 Branch • 3 Counters'
+          : code === 'PRO'
+            ? `${proStoreOption} Branches • Full POS & Stock`
+            : 'Unlimited • B2B & Analytics';
+      return {
+        code,
+        title: code === 'STANDARD' ? 'Standard' : code === 'PRO' ? 'Pro' : 'Premium',
+        price: fmtRupeesCompact(priceMinor),
+        unit: billingCycle === 'yearly' ? '/yr' : '/mo',
+        priceMinor,
+        subtitle,
+      };
+    });
+  }, [plans, billingCycle, proStoreOption]);
+
+  const activePlanCard = planCards.find((p) => p.code === selectedPlan) || planCards[1] || planCards[0];
+
+  const validateStep1 = (): string | null => {
+    if (!businessName.trim()) return 'Business / Shop Name is required.';
+    if (!ownerName.trim()) return 'Your Name is required.';
     const phoneDigits = ownerPhone.replace(/\D/g, '');
-    if (phoneDigits && (phoneDigits.length < 10 || phoneDigits.length > 13)) {
-      return setError('Please enter a valid 10-digit mobile number.');
+    if (!phoneDigits || phoneDigits.length < 10 || phoneDigits.length > 13) {
+      return 'Please enter a valid 10-digit mobile number.';
     }
     if (!ownerEmail.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(ownerEmail.trim())) {
-      return setError('Please enter a valid email address.');
+      return 'Please enter a valid email address.';
     }
     if (password.length < 8) {
-      return setError('Password must be at least 8 characters long.');
+      return 'Password must be at least 8 characters long.';
     }
     if (gstin.trim() && gstin.trim().length !== 15) {
-      return setError('GSTIN must be 15 characters if provided.');
+      return 'GSTIN must be 15 characters if provided.';
     }
     if (invoicePrefix.trim() && !/^[A-Za-z0-9]{1,6}$/.test(invoicePrefix.trim())) {
-      return setError('Invoice prefix must be 1 to 6 letters or digits.');
+      return 'Invoice prefix must be 1 to 6 letters or digits.';
     }
+    return null;
+  };
 
+  const performRegistration = async () => {
+    const errMsg = validateStep1();
+    if (errMsg) {
+      setError(errMsg);
+      setStep(1);
+      return;
+    }
+    setError('');
     setIsSubmitting(true);
     try {
+      const phoneDigits = ownerPhone.replace(/\D/g, '');
       const payload: Record<string, any> = {
         name: businessName.trim(),
         businessType: businessType || 'retail',
         ownerName: ownerName.trim(),
         email: ownerEmail.trim().toLowerCase(),
         password,
-        phone: phoneDigits || undefined,
+        phone: phoneDigits,
         address: businessAddress.trim() || undefined,
         stateCode: stateCode || '33',
         gstin: gstin.trim() ? gstin.trim().toUpperCase() : undefined,
         invoicePrefix: invoicePrefix.trim().toUpperCase() || 'INV',
         language,
-        planCode: selectedPlan,
-        proStoreOption: selectedPlan === 'PRO' ? proStoreOption : undefined,
+        planCode: startTrial ? 'STANDARD' : selectedPlan,
+        proStoreOption: !startTrial && selectedPlan === 'PRO' ? proStoreOption : undefined,
+        billingCycle: startTrial ? 'monthly' : billingCycle,
+        paymentRef: !startTrial && paymentRef.trim() ? paymentRef.trim() : undefined,
+        notes: !startTrial && paymentNotes.trim() ? paymentNotes.trim() : undefined,
         startTrial,
       };
       const res = await api<{ token: string; user: User; shop: Shop; subscription?: CustomerSubscription | null }>('/api/auth/register', {
@@ -127,24 +191,51 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
     }
   };
 
+  const handleStep1Submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const errMsg = validateStep1();
+    if (errMsg) {
+      setError(errMsg);
+      return;
+    }
+    setError('');
+    if (!startTrial) {
+      setStep(2);
+      return;
+    }
+    await performRegistration();
+  };
+
+  const handleStep2Submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performRegistration();
+  };
+
   return (
     <div className="plum-reg-page">
       <header className="plum-reg-topbar">
         <div className="plum-reg-topbar-inner">
-          <div onClick={onBackToHome} style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', cursor: 'pointer' }}>
-            <span style={{ fontSize: '1.2rem' }}>⚡</span>
-            <span style={{ fontWeight: 800, fontSize: '1.05rem', letterSpacing: '-0.01em' }}>A2Z Billing SaaS</span>
-            <span style={{ fontSize: '0.7rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.22)' }}>
-              14-Day Free Trial
+          <div onClick={onBackToHome} style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', cursor: 'pointer' }}>
+            <span className="plum-reg-brand-icon">
+              <Store size={16} />
             </span>
+            <span style={{ fontWeight: 800, fontSize: '0.98rem', letterSpacing: '-0.01em' }}>A2Z Billing</span>
+            <span className="plum-reg-top-pill">QUICK SETUP</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
             <button
               type="button"
+              className="plum-reg-top-signin-muted"
               onClick={onNavigateLogin}
-              style={{ background: '#ffffff', border: 'none', color: '#261427', borderRadius: '999px', padding: '0.45rem 1rem', fontSize: '0.82rem', fontWeight: 700, cursor: 'pointer' }}
             >
-              Already Registered? Login
+              Already have an account? Sign In
+            </button>
+            <button
+              type="button"
+              className="plum-reg-top-signin-btn"
+              onClick={onNavigateLogin}
+            >
+              <ArrowLeft size={13} /> Sign In
             </button>
           </div>
         </div>
@@ -153,184 +244,210 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
       <div className="plum-reg-shell">
         <aside className="plum-reg-sidebar">
           <div>
-            <span style={{ fontSize: '0.72rem', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#e6d7e8' }}>
-              Quick Start
+            <span className="plum-reg-side-badge">
+              {startTrial ? '7-DAY TRIAL' : 'PAID SETUP'}
             </span>
-            <h3 style={{ margin: '0.35rem 0 0.25rem', fontSize: '1.2rem', fontWeight: 800 }}>Start Your Free Trial</h3>
-            <p style={{ margin: 0, fontSize: '0.8rem', color: 'rgba(255,255,255,0.75)' }}>
-              Ready in under 30 seconds — only 5 basic details needed.
+            <h3 style={{ margin: '0 0 0.35rem', fontSize: '1.15rem', fontWeight: 800 }}>Start Billing in 20s</h3>
+            <p style={{ margin: 0, fontSize: '0.78rem', color: 'rgba(255,255,255,0.75)', lineHeight: 1.48 }}>
+              {startTrial
+                ? '7-day free trial lets you start billing immediately with zero plan selection needed now.'
+                : 'Choose your subscription plan and complete payment to unlock your workspace.'}
             </p>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-            {[
-              { num: '1', title: '14-Day Free Trial', subtitle: 'Instant access, no payment required today' },
-              { num: '2', title: 'POS & GST Billing', subtitle: 'Fast barcode checkout, UPI & receipts' },
-              { num: '3', title: 'Setup Store Later', subtitle: 'Add GSTIN, address & printers anytime in Settings' },
-            ].map((item) => (
-              <div key={item.num} className="plum-reg-step-item active" style={{ cursor: 'default' }}>
-                <div className="plum-reg-step-circle">{item.num}</div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+            <div className={`plum-reg-step-item ${step === 1 ? 'active' : 'completed'}`}>
+              <div className="plum-reg-step-circle">
+                {step > 1 ? <Check size={15} /> : <Sparkles size={15} />}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                <span style={{ fontSize: '0.62rem', fontWeight: 800, letterSpacing: '0.06em', opacity: 0.72 }}>STEP 1</span>
+                <span style={{ fontSize: '0.84rem', fontWeight: 700 }}>Store &amp; Owner Details</span>
+                <span style={{ fontSize: '0.71rem', opacity: 0.76 }}>
+                  {startTrial ? '7-Day Free Trial (Instant Access)' : 'Account & Plan Selection'}
+                </span>
+              </div>
+            </div>
+
+            {!startTrial && (
+              <div className={`plum-reg-step-item ${step === 2 ? 'active' : ''}`}>
+                <div className="plum-reg-step-circle">
+                  <CreditCard size={15} />
+                </div>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
-                  <span style={{ fontSize: '0.88rem', fontWeight: 700 }}>{item.title}</span>
-                  <span style={{ fontSize: '0.74rem', opacity: 0.78 }}>{item.subtitle}</span>
+                  <span style={{ fontSize: '0.62rem', fontWeight: 800, letterSpacing: '0.06em', opacity: 0.72 }}>STEP 2</span>
+                  <span style={{ fontSize: '0.84rem', fontWeight: 700 }}>Plan Payment</span>
+                  <span style={{ fontSize: '0.71rem', opacity: 0.76 }}>Pay online or submit reference</span>
                 </div>
               </div>
-            ))}
+            )}
           </div>
 
-          <div style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.12)', borderRadius: '14px', padding: '0.9rem', fontSize: '0.78rem', lineHeight: 1.5, color: 'rgba(255,255,255,0.84)' }}>
-            <div style={{ fontWeight: 800, marginBottom: '4px' }}>Already have an account?</div>
-            <div style={{ marginBottom: '0.55rem' }}>Existing owners, managers & cashiers can sign in directly.</div>
-            <button
-              type="button"
-              onClick={onNavigateLogin}
-              style={{
-                width: '100%',
-                background: 'rgba(255,255,255,0.16)',
-                border: '1px solid rgba(255,255,255,0.28)',
-                color: '#ffffff',
-                borderRadius: '8px',
-                padding: '0.45rem 0.75rem',
-                fontSize: '0.8rem',
-                fontWeight: 700,
-                cursor: 'pointer',
-              }}
-            >
-              Sign In to Existing Account →
-            </button>
+          <div className="plum-reg-private-box">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 800, color: '#ffffff', marginBottom: '4px', fontSize: '0.78rem' }}>
+              <ShieldCheck size={15} /> Private Store Workspace
+            </div>
+            <div>
+              Your store bills, products, customers, and reports stay completely isolated and private to your account.
+            </div>
           </div>
         </aside>
 
         <main className="plum-reg-main">
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div>
-              <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#4a284b', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Quick Registration
-              </span>
-              <h2 style={{ margin: '0.25rem 0 0.2rem', fontSize: '1.45rem', fontWeight: 800 }}>Create Your Store Account</h2>
-              <p style={{ margin: 0, fontSize: '0.85rem', color: '#645566' }}>
-                Fill in just your shop &amp; login details to begin right away.
-              </p>
-            </div>
-
-            <div className="plum-reg-grid-2">
+          {step === 1 ? (
+            <form onSubmit={handleStep1Submit} style={{ display: 'flex', flexDirection: 'column', gap: '0.95rem' }}>
               <div>
-                <label className="field-label">Shop / Business Name *</label>
-                <input
-                  type="text"
-                  className="plum-reg-input"
-                  value={businessName}
-                  onChange={(e) => setBusinessName(e.target.value)}
-                  placeholder="e.g. Sri Krishna Textiles"
-                  autoFocus
-                  required
-                />
+                <span className="plum-reg-signup-pill">
+                  <Sparkles size={12} />
+                  {startTrial ? '7-Day Free Trial Signup' : 'Paid Subscription Setup'}
+                </span>
+                <h2 style={{ margin: '0.15rem 0 0.2rem', fontSize: '1.38rem', fontWeight: 800, color: '#1a0f1b' }}>
+                  Create Your Store Account
+                </h2>
+                <p style={{ margin: 0, fontSize: '0.82rem', color: '#645566' }}>
+                  Enter your basic details to get started quickly. You can update GSTIN and address anytime in Settings.
+                </p>
               </div>
+
+              <div className="plum-reg-grid-2">
+                <div>
+                  <label className="plum-reg-field-label">
+                    <Store size={13} /> Business / Shop Name *
+                  </label>
+                  <input
+                    type="text"
+                    className="plum-reg-input"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    placeholder="e.g. Shree Krishna Mart"
+                    autoFocus
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="plum-reg-field-label">
+                    <UserIcon size={13} /> Your Name *
+                  </label>
+                  <input
+                    type="text"
+                    className="plum-reg-input"
+                    value={ownerName}
+                    onChange={(e) => setOwnerName(e.target.value)}
+                    placeholder="e.g. Ramesh Kumar"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="plum-reg-grid-2">
+                <div>
+                  <label className="plum-reg-field-label">Mobile Number *</label>
+                  <input
+                    type="tel"
+                    className="plum-reg-input"
+                    maxLength={10}
+                    value={ownerPhone}
+                    onChange={(e) => setOwnerPhone(e.target.value.replace(/\D/g, ''))}
+                    placeholder="9876543210"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="plum-reg-field-label">Email (Login ID) *</label>
+                  <input
+                    type="email"
+                    className="plum-reg-input"
+                    value={ownerEmail}
+                    onChange={(e) => setOwnerEmail(e.target.value)}
+                    placeholder="owner@yourstore.in"
+                    required
+                  />
+                </div>
+              </div>
+
               <div>
-                <label className="field-label">Your Name *</label>
-                <input
-                  type="text"
-                  className="plum-reg-input"
-                  value={ownerName}
-                  onChange={(e) => setOwnerName(e.target.value)}
-                  placeholder="e.g. Ramesh Kumar"
-                  required
-                />
+                <label className="plum-reg-field-label">
+                  <Lock size={13} /> Create Password *
+                </label>
+                <div style={{ position: 'relative' }}>
+                  <input
+                    type={showPassword ? 'text' : 'password'}
+                    className="plum-reg-input"
+                    style={{ width: '100%', paddingRight: '2.8rem' }}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    required
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    style={{
+                      position: 'absolute',
+                      right: '0.75rem',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'transparent',
+                      border: 'none',
+                      color: '#645566',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                  </button>
+                </div>
               </div>
-            </div>
 
-            <div className="plum-reg-grid-2">
-              <div>
-                <label className="field-label">Mobile Number</label>
-                <input
-                  type="tel"
-                  className="plum-reg-input"
-                  maxLength={10}
-                  value={ownerPhone}
-                  onChange={(e) => setOwnerPhone(e.target.value.replace(/\D/g, ''))}
-                  placeholder="9876543210 (optional)"
-                />
-              </div>
-              <div>
-                <label className="field-label">Email (Login ID) *</label>
-                <input
-                  type="email"
-                  className="plum-reg-input"
-                  value={ownerEmail}
-                  onChange={(e) => setOwnerEmail(e.target.value)}
-                  placeholder="owner@yourstore.in"
-                  required
-                />
-              </div>
-            </div>
+              <label className={`plum-reg-trial-box ${startTrial ? 'checked' : ''}`}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '10px' }}>
+                  <input
+                    type="checkbox"
+                    checked={startTrial}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setStartTrial(next);
+                      if (next) setStep(1);
+                    }}
+                    style={{ width: '16px', height: '16px', accentColor: '#351d36', cursor: 'pointer' }}
+                  />
+                  <span>
+                    Start with <strong>7-Day Free Trial</strong>{' '}
+                    <span style={{ fontWeight: 500, color: '#645566' }}>(Recommended — instant POS access)</span>
+                  </span>
+                </span>
+                <span className="plum-reg-no-card-pill">NO CARD REQUIRED</span>
+              </label>
 
-            <div>
-              <label className="field-label">Password * (minimum 8 characters)</label>
-              <div style={{ position: 'relative' }}>
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  className="plum-reg-input"
-                  style={{ width: '100%', paddingRight: '4.5rem' }}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Create a password (min 8 characters)"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  style={{
-                    position: 'absolute',
-                    right: '0.75rem',
-                    top: '50%',
-                    transform: 'translateY(-50%)',
-                    background: 'transparent',
-                    border: 'none',
-                    color: '#4a284b',
-                    fontSize: '0.78rem',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  {showPassword ? 'Hide' : 'Show'}
-                </button>
-              </div>
-            </div>
+              {/* Inline Plan Selector opens automatically when Trial is unchecked */}
+              {!startTrial && (
+                <div className="plum-reg-plan-box">
+                  <div className="plum-reg-plan-box-head">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', fontWeight: 800, color: '#261427' }}>
+                      <Crown size={15} /> Select Your Subscription Plan *
+                    </span>
+                    <div className="plum-reg-cycle-pills">
+                      <button
+                        type="button"
+                        className={`plum-reg-cycle-btn ${billingCycle === 'monthly' ? 'active' : ''}`}
+                        onClick={() => setBillingCycle('monthly')}
+                      >
+                        Monthly
+                      </button>
+                      <button
+                        type="button"
+                        className={`plum-reg-cycle-btn ${billingCycle === 'yearly' ? 'active' : ''}`}
+                        onClick={() => setBillingCycle('yearly')}
+                      >
+                        Yearly
+                      </button>
+                    </div>
+                  </div>
 
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '10px',
-                padding: '0.75rem 0.9rem',
-                borderRadius: '12px',
-                background: startTrial ? '#f5eff7' : '#faf8fb',
-                border: `1px solid ${startTrial ? '#7c3aed' : '#e6dce8'}`,
-                fontSize: '0.86rem',
-                fontWeight: 600,
-                cursor: 'pointer',
-              }}
-            >
-              <input type="checkbox" checked={startTrial} onChange={(e) => setStartTrial(e.target.checked)} />
-              <span>
-                Start with a <strong>14-day Free Trial</strong> (Recommended — instant access, pay later)
-              </span>
-            </label>
-
-            <div>
-              <button
-                type="button"
-                onClick={() => setShowMoreOptions((prev) => !prev)}
-                className="link-action-btn"
-                style={{ fontSize: '0.82rem', fontWeight: 700 }}
-              >
-                {showMoreOptions ? '▾ Hide Optional Details (Plan, GSTIN, Address)' : '▸ Optional Details (Plan, Business Type, GSTIN, Address)'}
-              </button>
-
-              {showMoreOptions && (
-                <div style={{ marginTop: '0.85rem', padding: '1rem', borderRadius: '12px', border: '1px solid #e6dce8', background: '#faf8fb', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                   <div className="plum-reg-plan-grid">
-                    {PLAN_CARDS.map((p) => {
+                    {planCards.map((p) => {
                       const active = selectedPlan === p.code;
                       return (
                         <button
@@ -341,10 +458,13 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
                         >
                           <div className="plum-reg-plan-head">
                             <span className="plum-reg-plan-name">{p.title}</span>
-                            <span className="plum-reg-plan-tag">{p.badge}</span>
+                            <span className="plum-reg-plan-tag">{active ? 'SELECTED' : 'CHOOSE'}</span>
                           </div>
-                          <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#3b1e36' }}>{p.price}</div>
-                          <div style={{ fontSize: '0.74rem', color: '#645566' }}>{p.summary}</div>
+                          <div>
+                            <span style={{ fontSize: '1.05rem', fontWeight: 800, color: '#261427' }}>{p.price}</span>
+                            <span style={{ fontSize: '0.72rem', fontWeight: 600, color: '#645566' }}>{p.unit}</span>
+                          </div>
+                          <div style={{ fontSize: '0.71rem', color: '#645566' }}>{p.subtitle}</div>
                         </button>
                       );
                     })}
@@ -352,81 +472,170 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
 
                   {selectedPlan === 'PRO' && (
                     <div className="plum-reg-pro-stores">
-                      <label className="field-label" style={{ margin: 0 }}>Pro Plan Store Count</label>
+                      <span style={{ fontSize: '0.75rem', fontWeight: 700, color: '#4a284b' }}>Pro Branch Pack:</span>
                       <div className="plum-reg-pro-store-row">
-                        {[3, 5].map((cnt) => (
+                        {[
+                          { cnt: 3 as const, title: '3 Branches', sub: 'Up to 3 stores & managers' },
+                          { cnt: 5 as const, title: '5 Branches', sub: 'Up to 5 stores & managers' },
+                        ].map((opt) => (
                           <button
                             type="button"
-                            key={cnt}
-                            className={`plum-reg-pro-store-btn ${proStoreOption === cnt ? 'active' : ''}`}
-                            onClick={() => setProStoreOption(cnt as 3 | 5)}
+                            key={opt.cnt}
+                            className={`plum-reg-pro-store-btn ${proStoreOption === opt.cnt ? 'active' : ''}`}
+                            onClick={() => setProStoreOption(opt.cnt)}
                           >
-                            <strong>{cnt} Stores</strong>
+                            <strong style={{ fontSize: '0.84rem' }}>{opt.title}</strong>
+                            <span className="plum-reg-pro-store-sub">{opt.sub}</span>
                           </button>
                         ))}
                       </div>
                     </div>
                   )}
+                </div>
+              )}
 
-                  <div className="plum-reg-grid-3">
-                    <div>
-                      <label className="field-label">Business Type</label>
-                      <select className="plum-reg-input" value={businessType} onChange={(e) => setBusinessType(e.target.value)}>
-                        {BUSINESS_TYPES_META.map((b) => (
-                          <option key={b.id} value={b.id}>{b.title}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="field-label">State / UT</label>
-                      <select className="plum-reg-input" value={stateCode} onChange={(e) => setStateCode(e.target.value)}>
-                        {STATES.map((s) => (
-                          <option key={s.code} value={s.code}>{s.code} - {s.name}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="field-label">GSTIN (Optional)</label>
-                      <input type="text" className="plum-reg-input" maxLength={15} value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} placeholder="15-char GSTIN" />
-                    </div>
-                  </div>
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShowMoreOptions((prev) => !prev)}
+                  className="link-action-btn"
+                  style={{ fontSize: '0.78rem', fontWeight: 700, color: '#261427', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                >
+                  {showMoreOptions ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                  Optional: Add GSTIN or Store Address
+                </button>
 
-                  <div className="plum-reg-grid-3">
-                    <div style={{ gridColumn: 'span 2' }}>
-                      <label className="field-label">Address (Optional)</label>
-                      <input type="text" className="plum-reg-input" value={businessAddress} onChange={(e) => setBusinessAddress(e.target.value)} placeholder="Street, City (can be added later)" />
-                    </div>
-                    <div>
-                      <label className="field-label">Language / Prefix</label>
-                      <div style={{ display: 'flex', gap: '6px' }}>
-                        <input type="text" className="plum-reg-input" style={{ width: '76px' }} maxLength={6} value={invoicePrefix} onChange={(e) => setInvoicePrefix(e.target.value.toUpperCase())} placeholder="INV" />
-                        <select className="plum-reg-input" value={language} onChange={(e) => setLanguage(e.target.value as 'en' | 'ta' | 'hi')}>
-                          <option value="en">EN</option>
-                          <option value="ta">தமிழ்</option>
-                          <option value="hi">हिन्दी</option>
+                {showMoreOptions && (
+                  <div style={{ marginTop: '0.75rem', padding: '0.95rem', borderRadius: '12px', border: '1px solid #e6dce8', background: '#faf8fb', display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+                    <div className="plum-reg-grid-3">
+                      <div>
+                        <label className="field-label">Business Type</label>
+                        <select className="plum-reg-input" value={businessType} onChange={(e) => setBusinessType(e.target.value)}>
+                          {BUSINESS_TYPES_META.map((b) => (
+                            <option key={b.id} value={b.id}>{b.title}</option>
+                          ))}
                         </select>
+                      </div>
+                      <div>
+                        <label className="field-label">State / UT</label>
+                        <select className="plum-reg-input" value={stateCode} onChange={(e) => setStateCode(e.target.value)}>
+                          {STATES.map((s) => (
+                            <option key={s.code} value={s.code}>{s.code} - {s.name}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="field-label">GSTIN (Optional)</label>
+                        <input type="text" className="plum-reg-input" maxLength={15} value={gstin} onChange={(e) => setGstin(e.target.value.toUpperCase())} placeholder="15-char GSTIN" />
+                      </div>
+                    </div>
+
+                    <div className="plum-reg-grid-3">
+                      <div style={{ gridColumn: 'span 2' }}>
+                        <label className="field-label">Store Address (Optional)</label>
+                        <input type="text" className="plum-reg-input" value={businessAddress} onChange={(e) => setBusinessAddress(e.target.value)} placeholder="Street, City (can be added later)" />
+                      </div>
+                      <div>
+                        <label className="field-label">Language / Prefix</label>
+                        <div style={{ display: 'flex', gap: '6px' }}>
+                          <input type="text" className="plum-reg-input" style={{ width: '72px' }} maxLength={6} value={invoicePrefix} onChange={(e) => setInvoicePrefix(e.target.value.toUpperCase())} placeholder="INV" />
+                          <select className="plum-reg-input" value={language} onChange={(e) => setLanguage(e.target.value as 'en' | 'ta' | 'hi')}>
+                            <option value="en">EN</option>
+                            <option value="ta">தமிழ்</option>
+                            <option value="hi">हिन्दी</option>
+                          </select>
+                        </div>
                       </div>
                     </div>
                   </div>
+                )}
+              </div>
+
+              {error && <div className="wizard-error-banner">{error}</div>}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.35rem' }}>
+                <button type="button" onClick={onNavigateLogin} className="link-action-btn" style={{ fontSize: '0.8rem', fontWeight: 600, color: '#261427' }}>
+                  Already have an account? Sign In →
+                </button>
+                <button type="submit" className="plum-reg-submit-btn" disabled={isSubmitting}>
+                  {isSubmitting
+                    ? 'Creating Account...'
+                    : startTrial
+                      ? 'Start 7-Day Free Trial →'
+                      : 'Continue to Payment →'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleStep2Submit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+              <div>
+                <span className="plum-reg-signup-pill">
+                  <CreditCard size={12} /> Step 2 — Plan Payment
+                </span>
+                <h2 style={{ margin: '0.15rem 0 0.2rem', fontSize: '1.35rem', fontWeight: 800, color: '#1a0f1b' }}>
+                  Complete Plan Payment
+                </h2>
+                <p style={{ margin: 0, fontSize: '0.82rem', color: '#645566' }}>
+                  Review your selected plan and enter your UPI / bank payment reference for fast verification.
+                </p>
+              </div>
+
+              <div style={{ border: '1.5px solid #dfd3e0', borderRadius: '14px', padding: '1rem 1.1rem', background: '#faf7fb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <div>
+                  <div style={{ fontSize: '0.94rem', fontWeight: 800, color: '#261427' }}>
+                    {activePlanCard.title} Plan {selectedPlan === 'PRO' ? `(${proStoreOption} Branches)` : ''}
+                  </div>
+                  <div style={{ fontSize: '0.78rem', color: '#645566', marginTop: '2px' }}>
+                    {businessName} • {billingCycle === 'yearly' ? 'Yearly' : 'Monthly'} billing cycle
+                  </div>
                 </div>
-              )}
-            </div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#351d36' }}>
+                    {activePlanCard.price}
+                    <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#645566' }}>{activePlanCard.unit}</span>
+                  </div>
+                </div>
+              </div>
 
-            {error && <div className="wizard-error-banner">{error}</div>}
+              <div>
+                <label className="plum-reg-field-label">Payment Reference / UPI TXN ID (Optional)</label>
+                <input
+                  type="text"
+                  className="plum-reg-input"
+                  value={paymentRef}
+                  onChange={(e) => setPaymentRef(e.target.value)}
+                  placeholder="Enter UTR / Transaction ID if paid (or leave blank to submit after)"
+                />
+              </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.25rem' }}>
-              <button type="button" onClick={onNavigateLogin} className="link-action-btn">
-                Already have an account? Sign In →
-              </button>
-              <button type="submit" className="plum-reg-submit-btn" disabled={isSubmitting}>
-                {isSubmitting
-                  ? 'Creating Account...'
-                  : startTrial
-                    ? 'Start 14-Day Free Trial →'
-                    : 'Create Business Account →'}
-              </button>
-            </div>
-          </form>
+              <div>
+                <label className="plum-reg-field-label">Notes for Verification (Optional)</label>
+                <textarea
+                  rows={2}
+                  className="plum-reg-input"
+                  value={paymentNotes}
+                  onChange={(e) => setPaymentNotes(e.target.value)}
+                  placeholder="Any payment note..."
+                />
+              </div>
+
+              {error && <div className="wizard-error-banner">{error}</div>}
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.35rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setStep(1)}
+                  className="link-action-btn"
+                  style={{ fontSize: '0.84rem', fontWeight: 700, color: '#261427', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                >
+                  <ArrowLeft size={14} /> Back to Account Details
+                </button>
+                <button type="submit" className="plum-reg-submit-btn" disabled={isSubmitting}>
+                  {isSubmitting ? 'Creating Account...' : 'Create Store & Submit →'}
+                </button>
+              </div>
+            </form>
+          )}
         </main>
       </div>
     </div>

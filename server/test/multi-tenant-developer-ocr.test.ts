@@ -584,6 +584,22 @@ test('10. Developer add-on price fixing for Standard/Pro, free on Premium, and c
   assert.equal(meStd.body.subscription.effectiveFeatures.wholesale, false);
   assert.equal(meStd.body.subscription.addonPrices.wholesale, 59900);
 
+  // Per-customer add-on price override affects ONLY this tenant (leaves STANDARD plan default unchanged)
+  const custPricePut = await api(
+    'PUT',
+    `/api/admin/subscriptions/${createdTenantId}/modules`,
+    { addonPriceOverrides: { wholesale: 584900 } },
+    devToken
+  );
+  assert.equal(custPricePut.status, 200, JSON.stringify(custPricePut.body));
+  assert.equal(custPricePut.body.subscription.addonPrices.wholesale, 584900);
+  const planAfterCustOv = await api('GET', '/api/admin/plans', undefined, devToken);
+  const stdPlanAfter = planAfterCustOv.body.plans.find((p: any) => p.code === 'STANDARD');
+  assert.equal(stdPlanAfter.features.addonPrices.wholesale, 59900);
+
+  // Restore plan default price override so remaining assertions expect ₹599/mo
+  await api('PUT', `/api/admin/subscriptions/${createdTenantId}/modules`, { addonPriceOverrides: {} }, devToken);
+
   // Client requests Wholesale add-on purchase
   const addonReq = await api(
     'POST',
@@ -628,4 +644,44 @@ test('10. Developer add-on price fixing for Standard/Pro, free on Premium, and c
   assert.equal(premActive.status, 200);
   assert.deepEqual(premActive.body.subscription.addonPrices, {});
   assert.equal(premActive.body.subscription.effectiveFeatures.wholesale, true);
+});
+
+test('11. Public /api/auth/plans, 7-day trial signup, and paid signup with billingCycle', async () => {
+  const pubPlans = await api('GET', '/api/auth/plans');
+  assert.equal(pubPlans.status, 200);
+  assert.ok(pubPlans.body.plans.some((p: any) => p.code === 'STANDARD'));
+  assert.ok(pubPlans.body.plans.some((p: any) => p.code === 'PRO'));
+  assert.ok(pubPlans.body.plans.some((p: any) => p.code === 'PREMIUM'));
+
+  const trialReg = await api('POST', '/api/auth/register', {
+    name: 'Quick Trial Store',
+    ownerName: 'Arjun',
+    email: `trial_${Date.now()}@example.com`,
+    password: 'StrongPassword123!',
+    phone: '9876543211',
+    startTrial: true,
+  });
+  assert.equal(trialReg.status, 200, JSON.stringify(trialReg.body));
+  assert.equal(trialReg.body.subscription.status, 'trial');
+  assert.equal(trialReg.body.subscription.paymentStatus, 'trial');
+  assert.ok(trialReg.body.subscription.remainingDays <= 7 && trialReg.body.subscription.remainingDays >= 6);
+
+  const paidReg = await api('POST', '/api/auth/register', {
+    name: 'Quick Paid Store',
+    ownerName: 'Vikram',
+    email: `paid_${Date.now()}@example.com`,
+    password: 'StrongPassword123!',
+    phone: '9876543212',
+    startTrial: false,
+    planCode: 'PRO',
+    proStoreOption: 5,
+    billingCycle: 'yearly',
+    paymentRef: 'UTR-REG-2026',
+  });
+  assert.equal(paidReg.status, 200, JSON.stringify(paidReg.body));
+  assert.equal(paidReg.body.subscription.status, 'pending_payment');
+  assert.equal(paidReg.body.subscription.planCode, 'PRO');
+  assert.equal(paidReg.body.subscription.proStoreOption, 5);
+  assert.equal(paidReg.body.subscription.billingCycle, 'yearly');
+  assert.equal(paidReg.body.subscription.paymentRef, 'UTR-REG-2026');
 });

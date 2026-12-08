@@ -17,7 +17,7 @@ import {
 import { parseEmail, parseShopFields, shopView } from '../shopFields.ts';
 import { j } from '../db/index.ts';
 import { getTenantDb, resolveUserTenantFromDirectory, syncUserToDirectory } from '../db/tenantManager.ts';
-import { ensureTenantSubscriptionRow, getTenantSubscription } from '../services/subscriptionService.ts';
+import { ensureTenantSubscriptionRow, getTenantSubscription, listPlans } from '../services/subscriptionService.ts';
 import { enqueuePasswordResetLinkEmail, getMailerConfig } from '../services/mailer.ts';
 
 export const permsFor = (role: Role): Perm[] => (Object.keys(PERMS) as Perm[]).filter((p) => (PERMS[p] as readonly Role[]).includes(role));
@@ -58,6 +58,12 @@ export function registerAuth(r: Router, tokens: { secret: string; ttlSeconds: nu
   const issueToken = (u: any) =>
     signToken({ sub: u.id, tid: u.tenantId, ph: passwordStamp(u.passwordHash), role: u.role, branchId: u.branchId ?? u.branch_id ?? null }, tokens.secret, tokens.ttlSeconds);
 
+  // Public subscription plans list for Registration screen
+  r.get('/api/auth/plans', async (ctx) => ({
+    success: true,
+    plans: await listPlans(ctx.masterDb, false),
+  }));
+
   // Create a new shop and its first (owner) user in Central Master DB.
   r.post('/api/auth/register', async (ctx) => {
     rateLimit(`reg:${ctx.ip}`, 10, 60 * 60_000);
@@ -78,6 +84,9 @@ export function registerAuth(r: Router, tokens: { secret: string; ttlSeconds: nu
     const rawProStores = b.proStoreOption ?? b.proStores;
     const proStoreOption = planCode === 'PRO' ? (Number(rawProStores) === 5 ? 5 : 3) : null;
     const isTrial = b.startTrial === true;
+    const billingCycle = !isTrial && b.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+    const paymentRef = !isTrial && b.paymentRef ? String(b.paymentRef).trim() : null;
+    const notes = b.notes ? String(b.notes).trim() : null;
     const subStatus = isTrial ? 'trial' : 'pending_payment';
     const payStatus = isTrial ? 'trial' : 'pending';
     try {
@@ -117,7 +126,10 @@ export function registerAuth(r: Router, tokens: { secret: string; ttlSeconds: nu
           proStoreOption,
           status: subStatus,
           paymentStatus: payStatus,
-          days: isTrial ? 14 : 30,
+          billingCycle,
+          days: isTrial ? 7 : billingCycle === 'yearly' ? 365 : 30,
+          paymentRef,
+          notes,
         });
         await audit(q, ctx, { action: 'shop.create', entity: 'tenant', entityId: tenantId, tenantId, userId, userName: ownerName, detail: { name: shop.name, businessType: shop.businessType, planCode } });
       });

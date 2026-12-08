@@ -183,6 +183,7 @@ export interface CustomerSubscription {
   paymentRef?: string | null;
   moduleOverrides?: Record<string, boolean>;
   limitOverrides?: Partial<PlanLimits>;
+  addonPriceOverrides?: Record<string, number>;
   effectiveFeatures: Record<string, boolean>;
   effectiveLimits: PlanLimits;
   addonPrices?: Record<string, number>;

@@ -4538,6 +4538,7 @@ export const adminUpdateCustomerModuleOverrides = (
   payload: {
     moduleOverrides?: Record<string, boolean>;
     limitOverrides?: Partial<PlanLimits>;
+    addonPriceOverrides?: Record<string, number>;
     resetToDefaults?: boolean;
     notes?: string;
   }

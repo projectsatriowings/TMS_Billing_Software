@@ -168,6 +168,7 @@ import { SupplierInvoiceConverterModal } from './components/supplierInvoice/Supp
 import { PurchaseInvoiceOcrModal } from './components/inventory/PurchaseInvoiceOcrModal';
 import { DeveloperSubscriptionPortal, type DeveloperPortalSection } from './components/settings/DeveloperSubscriptionPortal';
 import { PlanAccessControlView } from './components/settings/PlanAccessControlView';
+import { DefaultFeaturePricingView } from './components/settings/DefaultFeaturePricingView';
 import { SubscriptionManagementView } from './components/settings/SubscriptionManagementView';
 import { formatTrialCountdown } from '../../shared/plans.ts';
 import { WholesaleBillingView } from './components/wholesale/WholesaleBillingView';
@@ -200,6 +201,7 @@ import {
   CheckCircle2,
   Crown,
   Sliders,
+  IndianRupee,
   History,
   Database,
   Camera,
@@ -984,7 +986,28 @@ export function App() {
     return Boolean((window as any).electronAPI?.isElectron) || /Electron\//i.test(navigator.userAgent || '');
   };
 
+  const hasDesktopFirstOpenParam = () => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return new URLSearchParams(window.location.search).get('desktopFirstOpen') === '1';
+    } catch {
+      return false;
+    }
+  };
+
+  const clearDesktopFirstOpenParam = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('desktopFirstOpen')) {
+        url.searchParams.delete('desktopFirstOpen');
+        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+      }
+    } catch { }
+  };
+
   const isFirstTimeDesktopSetup = () => {
+    if (hasDesktopFirstOpenParam()) return true;
     if (!isDesktopClient()) return false;
     try {
       if (getToken()) return false;
@@ -1000,6 +1023,7 @@ export function App() {
     try {
       localStorage.setItem('app_account_onboarded', 'true');
       (window as any).electronAPI?.markOnboarded?.();
+      clearDesktopFirstOpenParam();
     } catch { }
   };
 
@@ -1007,10 +1031,14 @@ export function App() {
   const [view, setView] = useState<'landing' | 'login' | 'register' | 'selector' | 'dashboard' | 'change-password' | 'reset-password'>(() => {
     try {
       const token = getToken();
-      const hash = (typeof window !== 'undefined' ? window.location.hash.replace('#', '') : '');
+      const rawHash = (typeof window !== 'undefined' ? window.location.hash.replace('#', '') : '');
+      const hash = rawHash.split('?')[0];
+      if (hasDesktopFirstOpenParam() && !token && hash !== 'login' && hash !== 'cashier-login') {
+        return 'register';
+      }
       if (hash === 'register') return 'register';
       if (hash === 'reset-password') return 'reset-password';
-      if (hash === 'login' || hash === 'cashier-login' || hash.startsWith('login')) return 'login';
+      if (hash === 'login' || hash === 'cashier-login') return 'login';
       if (hash === 'landing') return 'landing';
       if (token) return 'dashboard';
       if (isFirstTimeDesktopSetup()) return 'register';
@@ -1111,6 +1139,7 @@ export function App() {
       } catch { }
     } else if (newView === 'login') {
       try { sessionStorage.removeItem('app_entered'); } catch { }
+      clearDesktopFirstOpenParam();
       window.location.hash = 'login';
     } else {
       window.location.hash = newView;
@@ -1479,6 +1508,7 @@ export function App() {
     { tab: 'Active Customers', label: 'Active Customers', icon: CheckCircle2 },
     { tab: 'Plan Management', label: 'Plan Management', icon: Crown },
     { tab: 'Plan Access Control', label: 'Plan Access Control', icon: Sliders },
+    { tab: 'Default Feature Pricing', label: 'Default Feature Pricing', icon: IndianRupee },
     { tab: 'Subscription History', label: 'Subscription History', icon: History },
     { tab: 'Tenant Databases', label: 'Tenant Databases', icon: Database },
     { tab: 'Module Management', label: 'Module Management', icon: Layers },
@@ -1547,6 +1577,7 @@ export function App() {
       'Active Customers',
       'Plan Management',
       'Plan Access Control',
+      'Default Feature Pricing',
       'Subscription History',
       'Tenant Databases',
     ]);
@@ -3369,16 +3400,18 @@ export function App() {
       } else if (hash === 'dashboard') {
         try { sessionStorage.setItem('app_entered', 'true'); } catch { }
         setView('dashboard');
-      } else if (['login', 'register', 'selector'].includes(hash)) {
-        if (hash === 'login') {
+      } else if (['login', 'register', 'selector'].includes(hash.split('?')[0])) {
+        const targetHash = hash.split('?')[0];
+        if (targetHash === 'login') {
           if (hasAuth) {
             setView('dashboard');
             try { window.location.hash = 'dashboard'; } catch { }
           } else {
+            clearDesktopFirstOpenParam();
             setView('login');
           }
         } else {
-          setView(hash.split('?')[0] as any);
+          setView(targetHash as any);
         }
       } else if (hash === 'stock-transfer' || path === '/stock-transfer') {
         try { sessionStorage.setItem('app_entered', 'true'); } catch { }
@@ -3413,16 +3446,23 @@ export function App() {
     loadDemoBusinesses();
     const initAuth = async () => {
       const token = getToken();
-      const currentHash = window.location.hash.replace('#', '');
+      const rawHash = window.location.hash.replace('#', '');
+      const currentHash = rawHash.split('?')[0];
       if (!token) {
+        let electronFirstOpen = false;
+        try {
+          if (typeof (window as any).electronAPI?.isFirstOpen === 'function') {
+            electronFirstOpen = Boolean(await (window as any).electronAPI.isFirstOpen());
+          }
+        } catch { }
         setLoading(false);
         if (currentHash === 'register') {
           setView('register');
-        } else if (currentHash === 'login' || currentHash === 'cashier-login' || currentHash.startsWith('login')) {
+        } else if (currentHash === 'login' || currentHash === 'cashier-login') {
           setView('login');
         } else if (currentHash === 'landing') {
           setView('landing');
-        } else if (isFirstTimeDesktopSetup()) {
+        } else if (electronFirstOpen || isFirstTimeDesktopSetup()) {
           setView('register');
           try { window.location.hash = 'register'; } catch { }
         } else {
@@ -17984,6 +18024,8 @@ export function App() {
                 {isDeveloperUser ? (
                   activeSettingsTab === 'Plan Access Control' ? (
                     <PlanAccessControlView showToast={(msg, type) => showToast(msg, type)} />
+                  ) : activeSettingsTab === 'Default Feature Pricing' ? (
+                    <DefaultFeaturePricingView showToast={(msg, type) => showToast(msg, type)} />
                   ) : activeSettingsTab === 'Module Management' ? (
                     <ModuleManagementView
                       isDeveloperPortal={true}
