@@ -4468,6 +4468,81 @@ export const requestAddonFeaturePurchase = (payload: {
     body: JSON.stringify(payload),
   });
 
+// ── Razorpay SaaS Subscription & Add-on Checkout ──────────────────────────────
+export const createSubscriptionPaymentOrder = (payload: {
+  planCode?: string;
+  billingCycle: 'monthly' | 'yearly';
+  proStoreOption?: 3 | 5;
+  featureKey?: string;
+}) =>
+  api<{
+    success: boolean;
+    orderId: string;
+    gatewayOrderId: string;
+    gateway: 'razorpay';
+    keyId: string;
+    amountMinor: number;
+    currency: string;
+    planCode: string;
+    proStoreOption: number | null;
+    billingCycle: 'monthly' | 'yearly';
+    featureKey?: string;
+    featureLabel?: string;
+  }>('/api/billing/subscription/create-order', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const verifySubscriptionPayment = (payload: {
+  orderId?: string;
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}) =>
+  api<{
+    success: boolean;
+    alreadyProcessed: boolean;
+    provisioning: {
+      tenantId: string;
+      provisioningStatus: 'active' | 'shared' | 'provisioning' | 'failed';
+      error?: string;
+    };
+    subscription: CustomerSubscription;
+  }>('/api/billing/subscription/verify-payment', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+
+export const fetchSubscriptionOrderStatus = (orderId: string) =>
+  api<{
+    success: boolean;
+    orderId: string;
+    gatewayOrderId: string | null;
+    gateway: string;
+    status: 'created' | 'pending' | 'paid' | 'failed';
+    planCode: string | null;
+    proStoreOption: number | null;
+    billingCycle: string;
+    amountMinor: number;
+    currency: string;
+    paymentVerified: boolean;
+    failureReason: string | null;
+    verifiedAt: string | null;
+    createdAt: string;
+    provisioningStatus: string;
+    subscription?: CustomerSubscription;
+  }>(`/api/billing/subscription/order/${encodeURIComponent(orderId)}`);
+
+export const retryTenantProvisioning = () =>
+  api<{
+    success: boolean;
+    provisioning: any;
+    subscription: CustomerSubscription;
+  }>('/api/billing/subscription/retry-provisioning', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+
 export const adminFetchPlans = () =>
   api<{ success: boolean; plans: SubscriptionPlan[]; featureCatalog: PlanFeatureDef[] }>('/api/admin/plans');
 

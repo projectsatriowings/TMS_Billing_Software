@@ -17,7 +17,8 @@ import {
 import { BUSINESS_TYPES_META } from './businessTypes';
 import { STATES } from '../../../shared/states';
 import { DEFAULT_PLAN_DEFINITIONS, type SubscriptionPlan } from '../../../shared/plans';
-import { api, setToken, type User, type Shop, type CustomerSubscription } from '../api';
+import { api, requestPlanRenewalOrUpgrade, setToken, type User, type Shop, type CustomerSubscription } from '../api';
+import { RazorpayCheckout } from './payment/RazorpayCheckout';
 import './auth/registerWizard.css';
 
 interface RegisterWizardProps {
@@ -57,7 +58,14 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
   const [selectedPlan, setSelectedPlan] = useState<'STANDARD' | 'PRO' | 'PREMIUM'>('PRO');
   const [proStoreOption, setProStoreOption] = useState<3 | 5>(3);
 
-  // Paid Step 2 optional payment reference
+  // Paid Step 2: created pending_payment account + optional manual payment reference fallback
+  const [registeredAuth, setRegisteredAuth] = useState<{
+    token: string;
+    user: User;
+    shop: Shop;
+    subscription?: CustomerSubscription | null;
+  } | null>(null);
+  const [showManualFallback, setShowManualFallback] = useState(false);
   const [paymentRef, setPaymentRef] = useState('');
   const [paymentNotes, setPaymentNotes] = useState('');
 
@@ -141,12 +149,12 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
     return null;
   };
 
-  const performRegistration = async () => {
+  const performRegistration = async (opts?: { deferSuccess?: boolean }) => {
     const errMsg = validateStep1();
     if (errMsg) {
       setError(errMsg);
       setStep(1);
-      return;
+      return null;
     }
     setError('');
     setIsSubmitting(true);
@@ -183,9 +191,15 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
         sessionStorage.setItem('user', JSON.stringify(res.user));
         sessionStorage.setItem('shop', JSON.stringify(res.shop));
       } catch {}
+      if (opts?.deferSuccess) {
+        setRegisteredAuth(res);
+        return res;
+      }
       onSuccess(res);
+      return res;
     } catch (err: any) {
       setError(err.message || 'Registration failed.');
+      return null;
     } finally {
       setIsSubmitting(false);
     }
@@ -200,15 +214,44 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
     }
     setError('');
     if (!startTrial) {
-      setStep(2);
+      if (registeredAuth) {
+        setStep(2);
+        return;
+      }
+      const created = await performRegistration({ deferSuccess: true });
+      if (created) {
+        setStep(2);
+      }
       return;
     }
     await performRegistration();
   };
 
-  const handleStep2Submit = async (e: React.FormEvent) => {
+  const handleManualStep2Submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await performRegistration();
+    if (!registeredAuth) {
+      await performRegistration();
+      return;
+    }
+    setError('');
+    setIsSubmitting(true);
+    try {
+      const res = await requestPlanRenewalOrUpgrade({
+        planCode: selectedPlan,
+        proStoreOption: selectedPlan === 'PRO' ? proStoreOption : undefined,
+        billingCycle,
+        paymentRef: paymentRef.trim() || undefined,
+        notes: paymentNotes.trim() || undefined,
+      });
+      onSuccess({
+        ...registeredAuth,
+        subscription: res.subscription,
+      });
+    } catch (err: any) {
+      setError(err?.message || 'Failed to submit payment reference.');
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -567,7 +610,7 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
               </div>
             </form>
           ) : (
-            <form onSubmit={handleStep2Submit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
               <div>
                 <span className="plum-reg-signup-pill">
                   <CreditCard size={12} /> Step 2 — Plan Payment
@@ -576,65 +619,105 @@ export const RegisterWizard: React.FC<RegisterWizardProps> = ({
                   Complete Plan Payment
                 </h2>
                 <p style={{ margin: 0, fontSize: '0.82rem', color: '#645566' }}>
-                  Review your selected plan and enter your UPI / bank payment reference for fast verification.
+                  Pay securely with Razorpay to activate your {activePlanCard.title} Plan immediately.
                 </p>
               </div>
 
-              <div style={{ border: '1.5px solid #dfd3e0', borderRadius: '14px', padding: '1rem 1.1rem', background: '#faf7fb', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-                <div>
-                  <div style={{ fontSize: '0.94rem', fontWeight: 800, color: '#261427' }}>
-                    {activePlanCard.title} Plan {selectedPlan === 'PRO' ? `(${proStoreOption} Branches)` : ''}
-                  </div>
-                  <div style={{ fontSize: '0.78rem', color: '#645566', marginTop: '2px' }}>
-                    {businessName} • {billingCycle === 'yearly' ? 'Yearly' : 'Monthly'} billing cycle
-                  </div>
-                </div>
-                <div style={{ textAlign: 'right' }}>
-                  <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#351d36' }}>
-                    {activePlanCard.price}
-                    <span style={{ fontSize: '0.76rem', fontWeight: 600, color: '#645566' }}>{activePlanCard.unit}</span>
-                  </div>
-                </div>
+              <RazorpayCheckout
+                orderParams={{
+                  planCode: selectedPlan,
+                  billingCycle,
+                  proStoreOption: selectedPlan === 'PRO' ? proStoreOption : undefined,
+                }}
+                amountLabel={`${activePlanCard.price}${activePlanCard.unit}`}
+                title={`${activePlanCard.title} Plan ${selectedPlan === 'PRO' ? `(${proStoreOption} Branches)` : ''}`}
+                subtitle={`${businessName} • ${billingCycle === 'yearly' ? 'Yearly' : 'Monthly'} billing cycle`}
+                prefill={{
+                  name: ownerName.trim(),
+                  email: ownerEmail.trim().toLowerCase(),
+                  contact: ownerPhone.replace(/\D/g, ''),
+                }}
+                buttonLabel={`Pay ${activePlanCard.price}${activePlanCard.unit} & Activate`}
+                onSuccess={(result) => {
+                  if (registeredAuth) {
+                    onSuccess({
+                      ...registeredAuth,
+                      subscription: result.subscription || registeredAuth.subscription,
+                    });
+                  }
+                }}
+                onPending={(result) => {
+                  if (registeredAuth && result.provisioningStatus === 'provisioning') {
+                    setError('');
+                  }
+                }}
+                onFailure={(msg) => setError(msg)}
+              />
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                <button
+                  type="button"
+                  onClick={() => setShowManualFallback((v) => !v)}
+                  className="link-action-btn"
+                  style={{ fontSize: '0.8rem', fontWeight: 600, color: '#645566' }}
+                >
+                  {showManualFallback ? 'Hide manual bank/UPI reference' : 'Already paid via Bank/UPI? Submit reference'}
+                </button>
+                {registeredAuth && (
+                  <button
+                    type="button"
+                    onClick={() => onSuccess(registeredAuth)}
+                    className="link-action-btn"
+                    style={{ fontSize: '0.8rem', fontWeight: 700, color: '#261427' }}
+                  >
+                    Pay Later in Subscription Settings →
+                  </button>
+                )}
               </div>
 
-              <div>
-                <label className="plum-reg-field-label">Payment Reference / UPI TXN ID (Optional)</label>
-                <input
-                  type="text"
-                  className="plum-reg-input"
-                  value={paymentRef}
-                  onChange={(e) => setPaymentRef(e.target.value)}
-                  placeholder="Enter UTR / Transaction ID if paid (or leave blank to submit after)"
-                />
-              </div>
-
-              <div>
-                <label className="plum-reg-field-label">Notes for Verification (Optional)</label>
-                <textarea
-                  rows={2}
-                  className="plum-reg-input"
-                  value={paymentNotes}
-                  onChange={(e) => setPaymentNotes(e.target.value)}
-                  placeholder="Any payment note..."
-                />
-              </div>
+              {showManualFallback && (
+                <form onSubmit={handleManualStep2Submit} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '0.85rem', border: '1px solid #dfd3e0', borderRadius: '12px', background: '#faf7fb' }}>
+                  <div>
+                    <label className="plum-reg-field-label">Payment Reference / UPI TXN ID (Optional)</label>
+                    <input
+                      type="text"
+                      className="plum-reg-input"
+                      value={paymentRef}
+                      onChange={(e) => setPaymentRef(e.target.value)}
+                      placeholder="Enter UTR / Transaction ID if paid"
+                    />
+                  </div>
+                  <div>
+                    <label className="plum-reg-field-label">Notes for Verification (Optional)</label>
+                    <textarea
+                      rows={2}
+                      className="plum-reg-input"
+                      value={paymentNotes}
+                      onChange={(e) => setPaymentNotes(e.target.value)}
+                      placeholder="Any payment note..."
+                    />
+                  </div>
+                  <button type="submit" className="plum-reg-submit-btn" disabled={isSubmitting}>
+                    {isSubmitting ? 'Submitting...' : 'Submit Reference for Review →'}
+                  </button>
+                </form>
+              )}
 
               {error && <div className="wizard-error-banner">{error}</div>}
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.35rem' }}>
-                <button
-                  type="button"
-                  onClick={() => setStep(1)}
-                  className="link-action-btn"
-                  style={{ fontSize: '0.84rem', fontWeight: 700, color: '#261427', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                >
-                  <ArrowLeft size={14} /> Back to Account Details
-                </button>
-                <button type="submit" className="plum-reg-submit-btn" disabled={isSubmitting}>
-                  {isSubmitting ? 'Creating Account...' : 'Create Store & Submit →'}
-                </button>
-              </div>
-            </form>
+              {!registeredAuth && (
+                <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+                  <button
+                    type="button"
+                    onClick={() => setStep(1)}
+                    className="link-action-btn"
+                    style={{ fontSize: '0.84rem', fontWeight: 700, color: '#261427', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  >
+                    <ArrowLeft size={14} /> Back to Account Details
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </main>
       </div>

@@ -7,6 +7,13 @@ const { app, BrowserWindow, ipcMain, dialog, Menu, shell } = electron;
 const path = require('node:path');
 const fs = require('node:fs');
 const http = require('node:http');
+const {
+  isLocalHostname,
+  isTrustedAppUrl,
+  classifyPopupUrl,
+  isAllowedPaymentWindowUrl,
+  isSafeExternalUrl,
+} = require('./urlPolicy.cjs');
 
 const LIVE_PRODUCTION_URL = 'https://tbs.atriowings.in/';
 
@@ -37,18 +44,12 @@ process.on('unhandledRejection', (reason) => {
   logToFile(`UNHANDLED REJECTION: ${reason ? (reason.stack || reason.message || reason) : 'Unknown rejection'}`);
 });
 
-// Ignore certificate errors for the production domain and local counter endpoints
+// Only allow self-signed TLS certificates for local/LAN development servers; never bypass production TLS
 app.on('certificate-error', (event, webContents, url, error, certificate, callback) => {
   try {
     const parsed = new URL(url);
-    if (
-      parsed.hostname === 'tbs.atriowings.in' ||
-      parsed.hostname === 'textilebilling.atriowings.in' ||
-      parsed.hostname === 'localhost' ||
-      parsed.hostname === '127.0.0.1' ||
-      parsed.hostname.startsWith('192.168.') ||
-      parsed.hostname.startsWith('10.')
-    ) {
+    const isDevOrUnpackaged = process.env.ELECTRON_DEV === 'true' || !app.isPackaged;
+    if (isDevOrUnpackaged && isLocalHostname(parsed.hostname)) {
       event.preventDefault();
       callback(true);
       return;
@@ -197,119 +198,15 @@ function pollServer(url, timeoutMs = 25000) {
   });
 }
 
-function getFallbackHtml(currentUrl, errorMsg) {
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>A2Z - Server Connection</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-      background: #0f172a;
-      color: #f8fafc;
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
-    }
-    .card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 16px;
-      padding: 36px 32px;
-      max-width: 520px;
-      width: 100%;
-      box-shadow: 0 20px 40px rgba(0,0,0,0.4);
-    }
-    .badge {
-      display: inline-block;
-      padding: 6px 14px;
-      background: rgba(239, 68, 68, 0.15);
-      color: #f87171;
-      border-radius: 9999px;
-      font-size: 13px;
-      font-weight: 600;
-      margin-bottom: 16px;
-    }
-    h1 { font-size: 24px; font-weight: 700; margin-bottom: 8px; color: #ffffff; }
-    p { font-size: 14px; color: #94a3b8; line-height: 1.5; margin-bottom: 24px; }
-    .label { display: block; font-size: 13px; font-weight: 600; color: #cbd5e1; margin-bottom: 8px; }
-    .input {
-      width: 100%;
-      padding: 12px 14px;
-      background: #0f172a;
-      border: 1px solid #475569;
-      border-radius: 8px;
-      color: #ffffff;
-      font-size: 14px;
-      margin-bottom: 20px;
-      outline: none;
-    }
-    .input:focus { border-color: #0f766e; }
-    .actions { display: flex; gap: 12px; }
-    .btn-primary {
-      flex: 1;
-      padding: 12px;
-      background: #0f766e;
-      color: #ffffff;
-      border: none;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background 0.15s ease;
-    }
-    .btn-primary:hover { background: #115e59; }
-    .btn-secondary {
-      padding: 12px 18px;
-      background: #334155;
-      color: #cbd5e1;
-      border: none;
-      border-radius: 8px;
-      font-size: 14px;
-      font-weight: 600;
-      cursor: pointer;
-    }
-    .btn-secondary:hover { background: #475569; }
-    .tip { margin-top: 20px; font-size: 12px; color: #64748b; line-height: 1.4; border-top: 1px solid #334155; padding-top: 16px; }
-    .err-detail { font-size: 12px; color: #f87171; background: #291415; padding: 8px 12px; border-radius: 6px; margin-bottom: 16px; word-break: break-all; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <div class="badge">Connection Offline</div>
-    <h1>Connecting to A2Z Server</h1>
-    <p>Could not reach the server at <strong>${currentUrl || 'https://tbs.atriowings.in/'}</strong>.</p>
-    ${errorMsg ? `<div class="err-detail">Details: ${errorMsg}</div>` : ''}
-    
-    <label class="label">Server Address (URL):</label>
-    <input id="serverUrl" class="input" type="text" value="${currentUrl || 'https://tbs.atriowings.in/'}" placeholder="https://tbs.atriowings.in/" />
-    
-    <div class="actions">
-      <button class="btn-primary" onclick="reconnect()">Save & Connect</button>
-      <button class="btn-secondary" onclick="window.location.reload()">Retry</button>
-    </div>
-
-    <div class="tip">
-      💡 Tip: Check your internet connection. For counter PCs, enter the store manager's IP address (e.g., <code>http://192.168.1.100:3001</code>).
-    </div>
-  </div>
-
-  <script>
-    async function reconnect() {
-      const url = document.getElementById('serverUrl').value.trim();
-      if (!url) return alert('Please enter a server URL');
-      if (window.electronAPI && window.electronAPI.saveServerUrl) {
-        await window.electronAPI.saveServerUrl(url);
-      }
-      window.location.href = url;
-    }
-  </script>
-</body>
-</html>`;
+function loadOfflinePage(win, currentUrl, errorMsg) {
+  if (!win || win.isDestroyed()) return;
+  const offlinePath = path.join(__dirname, 'offline.html');
+  win.loadFile(offlinePath, {
+    query: {
+      url: String(currentUrl || LIVE_PRODUCTION_URL),
+      error: String(errorMsg || ''),
+    },
+  }).catch(() => {});
 }
 
 async function createWindow() {
@@ -329,11 +226,64 @@ async function createWindow() {
       preload: path.join(__dirname, 'preload.cjs'),
       nodeIntegration: false,
       contextIsolation: true,
-      sandbox: false,
+      sandbox: true,
+      webSecurity: true,
     },
   });
 
   mainWindow.setMenuBarVisibility(false);
+
+  // Strict popup & Razorpay checkout window policy
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    const decision = classifyPopupUrl(url);
+    if (decision === 'external_upi' || decision === 'external_safe') {
+      if (isSafeExternalUrl(url)) {
+        shell.openExternal(url).catch(() => {});
+      }
+      return { action: 'deny' };
+    }
+    if (decision === 'payment_window') {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 700,
+          autoHideMenuBar: true,
+          parent: mainWindow || undefined,
+          webPreferences: {
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true,
+            webSecurity: true,
+            // No preload.cjs on third-party Razorpay/3DS payment windows
+          },
+        },
+      };
+    }
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('did-create-window', (childWin) => {
+    childWin.setMenuBarVisibility(false);
+    const wc = childWin.webContents;
+    wc.setWindowOpenHandler(({ url }) => {
+      if (isSafeExternalUrl(url) && url.startsWith('upi://')) {
+        shell.openExternal(url).catch(() => {});
+      }
+      return { action: 'deny' };
+    });
+    const onWillNavigate = (ev, navUrl) => {
+      if (!isAllowedPaymentWindowUrl(navUrl)) {
+        ev.preventDefault();
+      }
+    };
+    wc.on('will-navigate', onWillNavigate);
+    childWin.once('closed', () => {
+      try {
+        wc.removeListener('will-navigate', onWillNavigate);
+      } catch {}
+    });
+  });
 
   // Show window smoothly when content is ready, with safety timeout fallback
   mainWindow.once('ready-to-show', () => {
@@ -364,13 +314,13 @@ async function createWindow() {
   logToFile(`Target URL: ${targetUrl}, onboarded: ${!firstOpen}, isDev: ${isDev}, isPackaged: ${app.isPackaged}`);
 
   // Handle connection errors gracefully
-  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL) => {
+  mainWindow.webContents.on('did-fail-load', (event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     // Error code -3 is aborted (e.g. redirected or user cancelled), do not show error page for it
-    if (errorCode === -3) return;
+    if (errorCode === -3 || isMainFrame === false) return;
     console.warn(`[A2Z Desktop] Failed to load ${validatedURL}: ${errorDescription} (${errorCode})`);
     logToFile(`Failed to load ${validatedURL}: ${errorDescription} (${errorCode})`);
     if (mainWindow) {
-      mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(getFallbackHtml(validatedURL || targetUrl, errorDescription))}`).catch(() => {});
+      loadOfflinePage(mainWindow, validatedURL || targetUrl, errorDescription);
     }
   });
 
@@ -382,7 +332,7 @@ async function createWindow() {
       mainWindow.loadURL(targetUrl).catch((err) => {
         logToFile(`Error loading dev URL: ${err.message}`);
         if (mainWindow) {
-          mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(getFallbackHtml(targetUrl, err.message))}`).catch(() => {});
+          loadOfflinePage(mainWindow, targetUrl, err.message);
         }
       });
     }
@@ -391,7 +341,7 @@ async function createWindow() {
     mainWindow.loadURL(targetUrl).catch((err) => {
       logToFile(`Error loading target URL: ${err.message}`);
       if (mainWindow) {
-        mainWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(getFallbackHtml(targetUrl, err.message))}`).catch(() => {});
+        loadOfflinePage(mainWindow, targetUrl, err.message);
       }
     });
   }
@@ -441,7 +391,17 @@ ipcMain.handle('get-app-version', () => app.getVersion());
 
 ipcMain.handle('get-server-url', () => getSavedServerUrl());
 
-ipcMain.handle('save-server-url', (event, url) => saveServerUrl(url));
+ipcMain.handle('save-server-url', (event, url) => {
+  const senderUrl = event?.senderFrame?.url || '';
+  const isFromOffline = senderUrl.startsWith('file://') && senderUrl.includes('offline.html');
+  if (!isFromOffline && !isTrustedAppUrl(senderUrl)) {
+    return false;
+  }
+  if (typeof url !== 'string' || !/^https?:\/\//i.test(url.trim())) {
+    return false;
+  }
+  return saveServerUrl(url);
+});
 
 ipcMain.handle('mark-onboarded', () => markDesktopOnboarded());
 
