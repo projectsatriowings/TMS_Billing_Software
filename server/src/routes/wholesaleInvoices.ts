@@ -1,4 +1,4 @@
-import { requirePerm, requireUser } from '../auth.ts';
+import { requireFeature, requirePerm, requireUser } from '../auth.ts';
 import { bad, forbidden, notFound, HtmlResponse, FileResponse, V, type Router } from '../http.ts';
 import { newId } from '../security.ts';
 import { j } from '../db/index.ts';
@@ -296,7 +296,7 @@ function buildPrintableFromWholesaleInvoice(
 
 export function registerWholesaleInvoices(r: Router) {
   // 1. GET /api/wholesale/invoices — list Wholesale Invoices & Credit Notes
-  r.get('/api/wholesale/invoices', requireUser, async (ctx) => {
+  r.get('/api/wholesale/invoices', requireFeature('wholesale'), requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const preset = String(ctx.query.datePreset || ctx.query.preset || '').trim();
@@ -509,7 +509,7 @@ export function registerWholesaleInvoices(r: Router) {
   });
 
   // 2. GET /api/wholesale/invoices/:id — full detail drawer payload
-  r.get('/api/wholesale/invoices/:id', requireUser, async (ctx) => {
+  r.get('/api/wholesale/invoices/:id', requireFeature('wholesale'), requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const inv = await ctx.db.one<any>(
       `SELECT wi.*, br.name AS branch_name, 'wholesale' AS source
@@ -652,7 +652,7 @@ export function registerWholesaleInvoices(r: Router) {
   });
 
   // 3. POST /api/wholesale/invoices — Atomic B2B Wholesale Invoice Creation
-  r.post('/api/wholesale/invoices', requirePerm('sell'), async (ctx) => {
+  r.post('/api/wholesale/invoices', requireFeature('wholesale'), requirePerm('sell'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const b = ctx.body ?? {};
     const scope = await resolveBranchScope(ctx);
@@ -1059,7 +1059,7 @@ export function registerWholesaleInvoices(r: Router) {
   });
 
   // 4. POST /api/wholesale/invoices/:id/payments — Record partial/full receipt (Khata ledger payment)
-  r.post('/api/wholesale/invoices/:id/payments', requireUser, async (ctx) => {
+  r.post('/api/wholesale/invoices/:id/payments', requireFeature('wholesale'), requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const b = ctx.body ?? {};
     const amountMinor = V.int(b.amountMinor, 'Payment amount', { min: 1 });
@@ -1154,7 +1154,7 @@ export function registerWholesaleInvoices(r: Router) {
   });
 
   // 5. POST /api/wholesale/invoices/:id/returns — Create Return / Credit Note (+ optional stock restock)
-  r.post('/api/wholesale/invoices/:id/returns', requirePerm('sell'), async (ctx) => {
+  r.post('/api/wholesale/invoices/:id/returns', requireFeature('wholesale'), requirePerm('sell'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const b = ctx.body ?? {};
     const reason = V.str(b.reason || 'Wholesale Return', 'Return reason', { min: 1, max: 300 });
@@ -1431,7 +1431,7 @@ export function registerWholesaleInvoices(r: Router) {
   });
 
   // 6. POST /api/wholesale/invoices/:id/void — Void Invoice & restore branch stock + reverse payments
-  r.post('/api/wholesale/invoices/:id/void', requirePerm('sell'), async (ctx) => {
+  r.post('/api/wholesale/invoices/:id/void', requireFeature('wholesale'), requirePerm('sell'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const reason = V.optStr(ctx.body?.reason, 'Void reason', 240) || 'Voided by administrator';
 
@@ -1511,7 +1511,7 @@ export function registerWholesaleInvoices(r: Router) {
   });
 
   // 6b. DELETE /api/wholesale/invoices/:id — Permanently delete wholesale invoice (restoring un-restocked stock if still posted)
-  r.delete('/api/wholesale/invoices/:id', requirePerm('sell'), async (ctx) => {
+  r.delete('/api/wholesale/invoices/:id', requireFeature('wholesale'), requirePerm('sell'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
 
     const deleted = await ctx.db.tx(async (q) => {
@@ -1701,7 +1701,7 @@ export function registerWholesaleInvoices(r: Router) {
     return new HtmlResponse(html);
   });
 
-  r.get('/api/wholesale/invoices/:id/download-pdf', requireUser, async (ctx) => {
+  r.get('/api/wholesale/invoices/:id/download-pdf', requireFeature('wholesale'), requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const inv = await ctx.db.one<any>('SELECT * FROM wholesale_invoices WHERE id = ? AND tenant_id = ?', [ctx.params.id, tenantId]);
     if (!inv) throw notFound('Wholesale invoice');
@@ -1717,7 +1717,7 @@ export function registerWholesaleInvoices(r: Router) {
     return new FileResponse(pdfBuffer, 'application/pdf', `Wholesale_Invoice_${safeNum}.pdf`);
   });
 
-  r.post('/api/wholesale/invoices/:id/whatsapp-track', requireUser, async (ctx) => {
+  r.post('/api/wholesale/invoices/:id/whatsapp-track', requireFeature('wholesale'), requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const inv = await ctx.db.one<any>('SELECT * FROM wholesale_invoices WHERE id = ? AND tenant_id = ?', [ctx.params.id, tenantId]);
     if (!inv) throw notFound('Wholesale invoice');
@@ -1749,7 +1749,7 @@ export function registerWholesaleInvoices(r: Router) {
   });
 
   // 8. GET /api/wholesale/analytics — Wholesale Sales Analysis KPIs, Top Buyers, Top SKUs
-  r.get('/api/wholesale/analytics', requireUser, async (ctx) => {
+  r.get('/api/wholesale/analytics', requireFeature('wholesale'), requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const preset = String(ctx.query.datePreset || ctx.query.preset || 'month').trim();

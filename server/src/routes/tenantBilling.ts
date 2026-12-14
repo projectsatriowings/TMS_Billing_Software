@@ -274,6 +274,11 @@ export async function markTenantPaymentVerifiedAndProvision(
     actorId?: string | null;
     actorName?: string | null;
     source: 'verify' | 'webhook' | 'reconcile';
+    webhookEvent?: {
+      eventId: string;
+      eventType: string;
+      payload: unknown;
+    };
   }
 ) {
   const txResult = await masterDb.tx(async (q: Queryable) => {
@@ -295,10 +300,24 @@ export async function markTenantPaymentVerifiedAndProvision(
     }
 
     const tenantId = String(order.tenantId ?? order.tenant_id);
+
+    if (params.webhookEvent) {
+      const insertedEvt = await q.one<{ id: string }>(
+        `INSERT INTO platform_payment_webhook_events (id, event_id, gateway, event_type, tenant_id, payload)
+         VALUES (?, ?, 'razorpay', ?, ?, ?::jsonb)
+         ON CONFLICT (event_id) DO NOTHING
+         RETURNING id`,
+        [newId('pwe'), params.webhookEvent.eventId, params.webhookEvent.eventType, tenantId, j(params.webhookEvent.payload)]
+      );
+      if (!insertedEvt) {
+        return { alreadyProcessed: true, deduplicated: true, tenantId, order };
+      }
+    }
+
     const orderStatus = String(order.status || 'created').toLowerCase();
 
     if (orderStatus === 'paid') {
-      return { alreadyProcessed: true, tenantId, order };
+      return { alreadyProcessed: true, deduplicated: false, tenantId, order };
     }
 
     let sub = await q.one<any>(
@@ -542,8 +561,17 @@ export async function markTenantPaymentVerifiedAndProvision(
       ]
     );
 
-    return { alreadyProcessed: false, tenantId, order };
+    return { alreadyProcessed: false, deduplicated: false, tenantId, order };
   });
+
+  if (txResult.deduplicated) {
+    return {
+      alreadyProcessed: true,
+      deduplicated: true,
+      provisioning: null,
+      subscription: null,
+    };
+  }
 
   invalidateSubscriptionCache(txResult.tenantId);
 
@@ -559,6 +587,7 @@ export async function markTenantPaymentVerifiedAndProvision(
 
   return {
     alreadyProcessed: txResult.alreadyProcessed,
+    deduplicated: false,
     provisioning,
     subscription,
   };
@@ -882,14 +911,11 @@ export function registerTenantBilling(r: Router) {
       `${eventType}:${event?.payload?.payment?.entity?.id || event?.payload?.order?.entity?.id || event?.payload?.refund?.entity?.id || Date.now()}`;
     const eventId = String(rawEventId);
 
-    const insertedEvent = await ctx.masterDb.one<{ id: string }>(
-      `INSERT INTO platform_payment_webhook_events (id, event_id, gateway, event_type, payload)
-       VALUES (?, ?, 'razorpay', ?, ?::jsonb)
-       ON CONFLICT (event_id) DO NOTHING
-       RETURNING id`,
-      [newId('pwe'), eventId, eventType, j(event)]
+    const existingEvent = await ctx.masterDb.one<{ id: string }>(
+      `SELECT id FROM platform_payment_webhook_events WHERE event_id = ?`,
+      [eventId]
     );
-    if (!insertedEvent) {
+    if (existingEvent) {
       return { status: 'ok', deduplicated: true };
     }
 
@@ -919,58 +945,126 @@ export function registerTenantBilling(r: Router) {
         return { status: 'ok', ignored: true };
       }
 
-      const tenantId = String(order.tenantId ?? order.tenant_id);
-      await ctx.masterDb.exec(
-        `UPDATE platform_payment_webhook_events SET tenant_id = ? WHERE id = ?`,
-        [tenantId, insertedEvent.id]
-      );
-
       const res = await markTenantPaymentVerifiedAndProvision(ctx.masterDb, {
         orderId: order.id,
         gatewayOrderId,
         gatewayPaymentId: String(gatewayPaymentId || gatewayOrderId),
         actorName: 'Razorpay Webhook',
         source: 'webhook',
+        webhookEvent: { eventId, eventType, payload: event },
       });
+      if (res.deduplicated) {
+        return { status: 'ok', deduplicated: true };
+      }
       return { status: 'ok', processed: !res.alreadyProcessed, alreadyProcessed: res.alreadyProcessed };
     }
 
     if (eventType === 'payment.failed') {
       if (!gatewayOrderId) return { status: 'ok', ignored: true };
-      const order = await ctx.masterDb.one<any>(
-        `SELECT id, tenant_id, status, amount_minor, billing_cycle FROM platform_payment_orders WHERE gateway_order_id = ?`,
-        [gatewayOrderId]
-      );
-      if (!order) return { status: 'ok', ignored: true };
-
-      const tenantId = String(order.tenantId ?? order.tenant_id);
-      await ctx.masterDb.exec(
-        `UPDATE platform_payment_webhook_events SET tenant_id = ? WHERE id = ?`,
-        [tenantId, insertedEvent.id]
-      );
-
-      if (String(order.status).toLowerCase() !== 'paid') {
-        const reason =
-          paymentEntity?.error_description ||
-          paymentEntity?.error_reason ||
-          'Payment failed at gateway';
-        await ctx.masterDb.exec(
-          `UPDATE platform_payment_orders
-           SET status = 'failed', failure_reason = ?, gateway_payment_id = COALESCE(?, gateway_payment_id), updated_at = now()
-           WHERE id = ? AND status <> 'paid'`,
-          [reason, gatewayPaymentId, order.id]
+      const txOut = await ctx.masterDb.tx(async (q: Queryable) => {
+        const order = await q.one<any>(
+          `SELECT id, tenant_id, status, amount_minor, billing_cycle FROM platform_payment_orders WHERE gateway_order_id = ? FOR UPDATE`,
+          [gatewayOrderId]
         );
-        const sub = await ctx.masterDb.one<any>(
+        if (!order) return { ignored: true };
+
+        const tenantId = String(order.tenantId ?? order.tenant_id);
+        const insertedEvt = await q.one<{ id: string }>(
+          `INSERT INTO platform_payment_webhook_events (id, event_id, gateway, event_type, tenant_id, payload)
+           VALUES (?, ?, 'razorpay', ?, ?, ?::jsonb)
+           ON CONFLICT (event_id) DO NOTHING
+           RETURNING id`,
+          [newId('pwe'), eventId, eventType, tenantId, j(event)]
+        );
+        if (!insertedEvt) return { deduplicated: true };
+
+        if (String(order.status).toLowerCase() !== 'paid') {
+          const reason =
+            paymentEntity?.error_description ||
+            paymentEntity?.error_reason ||
+            'Payment failed at gateway';
+          await q.exec(
+            `UPDATE platform_payment_orders
+             SET status = 'failed', failure_reason = ?, gateway_payment_id = COALESCE(?, gateway_payment_id), updated_at = now()
+             WHERE id = ? AND status <> 'paid'`,
+            [reason, gatewayPaymentId, order.id]
+          );
+          const sub = await q.one<any>(
+            `SELECT id, plan_id, status, start_date, expiry_date FROM customer_subscriptions WHERE tenant_id = ?`,
+            [tenantId]
+          );
+          if (sub) {
+            await q.exec(
+              `INSERT INTO subscription_history
+                (id, subscription_id, tenant_id, action, previous_plan_id, new_plan_id,
+                 previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+                 start_date, expiry_date, performed_by_name, notes, metadata)
+               VALUES (?, ?, ?, 'payment_failed', ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, 'Razorpay Webhook', ?, ?::jsonb)`,
+              [
+                newId('sh'),
+                sub.id,
+                tenantId,
+                sub.planId ?? sub.plan_id,
+                sub.planId ?? sub.plan_id,
+                sub.status,
+                sub.status,
+                order.billingCycle ?? order.billing_cycle ?? 'monthly',
+                Number(order.amountMinor ?? order.amount_minor ?? 0),
+                gatewayPaymentId,
+                sub.startDate ?? sub.start_date,
+                sub.expiryDate ?? sub.expiry_date,
+                reason,
+                j({ orderId: order.id, gatewayOrderId, gatewayPaymentId, eventId }),
+              ]
+            );
+          }
+        }
+        return { processed: true };
+      });
+      if (txOut.ignored) return { status: 'ok', ignored: true };
+      if (txOut.deduplicated) return { status: 'ok', deduplicated: true };
+      return { status: 'ok', processed: true };
+    }
+
+    if (eventType === 'refund.processed' || eventType === 'refund.created') {
+      // Never delete tenant business data or activate/mark unpaid orders paid on refund; record audit event for review.
+      const txOut = await ctx.masterDb.tx(async (q: Queryable) => {
+        let order: any = null;
+        if (gatewayPaymentId) {
+          order = await q.one<any>(
+            `SELECT id, tenant_id, billing_cycle FROM platform_payment_orders WHERE gateway_payment_id = ? OR payment_ref = ?`,
+            [gatewayPaymentId, gatewayPaymentId]
+          );
+        }
+        if (!order && gatewayOrderId) {
+          order = await q.one<any>(
+            `SELECT id, tenant_id, billing_cycle FROM platform_payment_orders WHERE gateway_order_id = ?`,
+            [gatewayOrderId]
+          );
+        }
+        if (!order) return { ignored: true };
+
+        const tenantId = String(order.tenantId ?? order.tenant_id);
+        const insertedEvt = await q.one<{ id: string }>(
+          `INSERT INTO platform_payment_webhook_events (id, event_id, gateway, event_type, tenant_id, payload)
+           VALUES (?, ?, 'razorpay', ?, ?, ?::jsonb)
+           ON CONFLICT (event_id) DO NOTHING
+           RETURNING id`,
+          [newId('pwe'), eventId, eventType, tenantId, j(event)]
+        );
+        if (!insertedEvt) return { deduplicated: true };
+
+        const sub = await q.one<any>(
           `SELECT id, plan_id, status, start_date, expiry_date FROM customer_subscriptions WHERE tenant_id = ?`,
           [tenantId]
         );
         if (sub) {
-          await ctx.masterDb.exec(
+          await q.exec(
             `INSERT INTO subscription_history
               (id, subscription_id, tenant_id, action, previous_plan_id, new_plan_id,
                previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
                start_date, expiry_date, performed_by_name, notes, metadata)
-             VALUES (?, ?, ?, 'payment_failed', ?, ?, ?, ?, ?, ?, 'failed', ?, ?, ?, 'Razorpay Webhook', ?, ?::jsonb)`,
+             VALUES (?, ?, ?, 'refund_recorded', ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, 'Razorpay Webhook', ?, ?::jsonb)`,
             [
               newId('sh'),
               sub.id,
@@ -980,70 +1074,19 @@ export function registerTenantBilling(r: Router) {
               sub.status,
               sub.status,
               order.billingCycle ?? order.billing_cycle ?? 'monthly',
-              Number(order.amountMinor ?? order.amount_minor ?? 0),
-              gatewayPaymentId,
+              Number(refundEntity?.amount ?? 0),
+              refundEntity?.id || gatewayPaymentId,
               sub.startDate ?? sub.start_date,
               sub.expiryDate ?? sub.expiry_date,
-              reason,
-              j({ orderId: order.id, gatewayOrderId, gatewayPaymentId, eventId }),
+              `Refund ${eventType === 'refund.created' ? 'initiated' : 'processed'} (${refundEntity?.id || 'gateway'}). Tenant data preserved; manual entitlement review required.`,
+              j({ orderId: order.id, gatewayPaymentId, refundId: refundEntity?.id, eventId, eventType }),
             ]
           );
         }
-      }
-      return { status: 'ok', processed: true };
-    }
-
-    if (eventType === 'refund.processed' || eventType === 'refund.created') {
-      // Never delete tenant business data on refund; record audit event for review.
-      let order: any = null;
-      if (gatewayPaymentId) {
-        order = await ctx.masterDb.one<any>(
-          `SELECT id, tenant_id, billing_cycle FROM platform_payment_orders WHERE gateway_payment_id = ? OR payment_ref = ?`,
-          [gatewayPaymentId, gatewayPaymentId]
-        );
-      }
-      if (!order && gatewayOrderId) {
-        order = await ctx.masterDb.one<any>(
-          `SELECT id, tenant_id, billing_cycle FROM platform_payment_orders WHERE gateway_order_id = ?`,
-          [gatewayOrderId]
-        );
-      }
-      if (!order) return { status: 'ok', ignored: true };
-
-      const tenantId = String(order.tenantId ?? order.tenant_id);
-      await ctx.masterDb.exec(
-        `UPDATE platform_payment_webhook_events SET tenant_id = ? WHERE id = ?`,
-        [tenantId, insertedEvent.id]
-      );
-      const sub = await ctx.masterDb.one<any>(
-        `SELECT id, plan_id, status, start_date, expiry_date FROM customer_subscriptions WHERE tenant_id = ?`,
-        [tenantId]
-      );
-      if (sub) {
-        await ctx.masterDb.exec(
-          `INSERT INTO subscription_history
-            (id, subscription_id, tenant_id, action, previous_plan_id, new_plan_id,
-             previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
-             start_date, expiry_date, performed_by_name, notes, metadata)
-           VALUES (?, ?, ?, 'refund_recorded', ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, 'Razorpay Webhook', ?, ?::jsonb)`,
-          [
-            newId('sh'),
-            sub.id,
-            tenantId,
-            sub.planId ?? sub.plan_id,
-            sub.planId ?? sub.plan_id,
-            sub.status,
-            sub.status,
-            order.billingCycle ?? order.billing_cycle ?? 'monthly',
-            Number(refundEntity?.amount ?? 0),
-            refundEntity?.id || gatewayPaymentId,
-            sub.startDate ?? sub.start_date,
-            sub.expiryDate ?? sub.expiry_date,
-            `Refund processed (${refundEntity?.id || 'gateway'}). Tenant data preserved.`,
-            j({ orderId: order.id, gatewayPaymentId, refundId: refundEntity?.id, eventId }),
-          ]
-        );
-      }
+        return { processed: true };
+      });
+      if (txOut.ignored) return { status: 'ok', ignored: true };
+      if (txOut.deduplicated) return { status: 'ok', deduplicated: true };
       return { status: 'ok', processed: true };
     }
 
