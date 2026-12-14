@@ -8,6 +8,7 @@ import type {
   PlanFeatureDef,
   PlanFeaturesPayload,
   PlanLimits,
+  FeatureAddonRequest,
 } from '../../shared/plans.ts';
 export type {
   SubscriptionPlan,
@@ -16,6 +17,7 @@ export type {
   PlanFeatureDef,
   PlanFeaturesPayload,
   PlanLimits,
+  FeatureAddonRequest,
 };
 
 export const getToken = (): string =>
@@ -4636,6 +4638,28 @@ export const adminResolveAddonRequest = (
     {
       method: 'POST',
       body: JSON.stringify({ decision }),
+    }
+  );
+
+export const adminRechargeFeatureAddon = (
+  tenantId: string,
+  payload: {
+    requestId?: string;
+    featureKey: string;
+    billingCycle: 'monthly' | 'yearly' | 'custom';
+    startDate?: string | null;
+    expiryDate?: string | null;
+    paymentStatus: 'paid' | 'pending' | 'failed' | 'trial' | 'waived' | 'expired';
+    amountMinor?: number;
+    paymentRef?: string | null;
+    notes?: string | null;
+  }
+) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}/addons/recharge`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }
   );
 

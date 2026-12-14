@@ -167,6 +167,7 @@ import { BulkImportModal } from './components/BulkImportModal';
 import { SupplierInvoiceConverterModal } from './components/supplierInvoice/SupplierInvoiceConverterModal';
 import { PurchaseInvoiceOcrModal } from './components/inventory/PurchaseInvoiceOcrModal';
 import { DeveloperSubscriptionPortal, type DeveloperPortalSection } from './components/settings/DeveloperSubscriptionPortal';
+import { AddonManagementView } from './components/settings/AddonManagementView';
 import { PlanAccessControlView } from './components/settings/PlanAccessControlView';
 import { DefaultFeaturePricingView } from './components/settings/DefaultFeaturePricingView';
 import { SubscriptionManagementView } from './components/settings/SubscriptionManagementView';
@@ -1509,6 +1510,7 @@ export function App() {
     { tab: 'Plan Management', label: 'Plan Management', icon: Crown },
     { tab: 'Plan Access Control', label: 'Plan Access Control', icon: Sliders },
     { tab: 'Default Feature Pricing', label: 'Default Feature Pricing', icon: IndianRupee },
+    { tab: 'Add-on Management', label: 'Add-on Management', icon: Layers },
     { tab: 'Subscription History', label: 'Subscription History', icon: History },
     { tab: 'Tenant Databases', label: 'Tenant Databases', icon: Database },
     { tab: 'Module Management', label: 'Module Management', icon: Layers },
@@ -1578,6 +1580,7 @@ export function App() {
       'Plan Management',
       'Plan Access Control',
       'Default Feature Pricing',
+      'Add-on Management',
       'Subscription History',
       'Tenant Databases',
     ]);
@@ -18057,6 +18060,8 @@ export function App() {
                     <PlanAccessControlView showToast={(msg, type) => showToast(msg, type)} />
                   ) : activeSettingsTab === 'Default Feature Pricing' ? (
                     <DefaultFeaturePricingView showToast={(msg, type) => showToast(msg, type)} />
+                  ) : activeSettingsTab === 'Add-on Management' ? (
+                    <AddonManagementView showToast={(msg, type) => showToast(msg, type)} />
                   ) : activeSettingsTab === 'Module Management' ? (
                     <ModuleManagementView
                       isDeveloperPortal={true}

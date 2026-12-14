@@ -8,6 +8,7 @@ import {
   listPlans,
   listSubscriptionHistory,
   manageCustomerSubscription,
+  rechargeFeatureAddonByAdmin,
   requestCustomerAddonPurchase,
   requestCustomerPlanChange,
   resolveCustomerAddonRequest,
@@ -148,6 +149,17 @@ export function registerSubscriptions(r: Router) {
   r.put('/api/admin/subscriptions/:tenantId/modules', requireUser, async (ctx) => {
     assertDeveloper(ctx.user);
     const subscription = await updateCustomerModuleOverrides(
+      ctx.masterDb,
+      ctx,
+      ctx.params.tenantId,
+      ctx.body ?? {}
+    );
+    return { success: true, subscription };
+  });
+
+  r.post('/api/admin/subscriptions/:tenantId/addons/recharge', requireUser, async (ctx) => {
+    assertDeveloper(ctx.user);
+    const subscription = await rechargeFeatureAddonByAdmin(
       ctx.masterDb,
       ctx,
       ctx.params.tenantId,
