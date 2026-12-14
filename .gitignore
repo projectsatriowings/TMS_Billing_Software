@@ -28,3 +28,6 @@ win-unpacked/
 *.pdf
 *.apk
 
+# Local-only Razorpay & implementation docs
+docs/
+
