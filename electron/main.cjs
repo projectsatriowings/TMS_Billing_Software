@@ -202,7 +202,7 @@ function getFallbackHtml(currentUrl, errorMsg) {
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <title>A2Z - Server Connection</title>
+  <title>Atriowings Billing Software - Server Connection</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -320,7 +320,7 @@ async function createWindow() {
     height: 900,
     minWidth: 1024,
     minHeight: 700,
-    title: 'A2Z',
+    title: 'Atriowings Billing Software',
     icon: icon,
     show: false, // Show once ready-to-show to prevent blank screen flicker
     autoHideMenuBar: true,

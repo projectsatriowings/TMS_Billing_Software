@@ -1,6 +1,6 @@
 {
-  "name": "A2Z Billing",
-  "short_name": "A2Z",
+  "name": "Atriowings Billing Software",
+  "short_name": "Atriowings",
   "description": "India-First Retail, Supermarket & Wholesale Billing Platform",
   "start_url": "/",
   "scope": "/",
@@ -10,7 +10,7 @@
   "theme_color": "#6D28D9",
   "icons": [
     {
-      "src": "/icon.png?v=20261123c",
+      "src": "/icon.png?v=20261214",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
