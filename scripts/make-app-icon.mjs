@@ -19,7 +19,46 @@ async function pngAt(size) {
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(img, 0, 0, size, size);
+
+  const pad = Math.max(1, Math.round(size * 0.04));
+  const box = size - pad * 2;
+  const r = Math.max(2, Math.round(size * 0.22));
+
+  // Rounded-edge white squircle card
+  ctx.beginPath();
+  ctx.moveTo(pad + r, pad);
+  ctx.lineTo(pad + box - r, pad);
+  ctx.quadraticCurveTo(pad + box, pad, pad + box, pad + r);
+  ctx.lineTo(pad + box, pad + box - r);
+  ctx.quadraticCurveTo(pad + box, pad + box, pad + box - r, pad + box);
+  ctx.lineTo(pad + r, pad + box);
+  ctx.quadraticCurveTo(pad, pad + box, pad, pad + box - r);
+  ctx.lineTo(pad, pad + r);
+  ctx.quadraticCurveTo(pad, pad, pad + r, pad);
+  ctx.closePath();
+
+  ctx.save();
+  ctx.clip();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(pad, pad, box, box);
+
+  const innerPad = Math.round(box * 0.1);
+  const maxW = box - innerPad * 2;
+  const maxH = box - innerPad * 2;
+  const scale = Math.min(maxW / img.width, maxH / img.height);
+  const drawW = img.width * scale;
+  const drawH = img.height * scale;
+  const dx = pad + (box - drawW) / 2;
+  const dy = pad + (box - drawH) / 2;
+  ctx.drawImage(img, dx, dy, drawW, drawH);
+  ctx.restore();
+
+  if (size >= 32) {
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.12)';
+    ctx.lineWidth = Math.max(1, size * 0.015);
+    ctx.stroke();
+  }
+
   return canvas.encode('png');
 }
 

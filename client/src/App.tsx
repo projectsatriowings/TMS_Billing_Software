@@ -3656,47 +3656,69 @@ export function App() {
     }
   }, [user?.id, shop?.id]);
 
-  // Dynamically update website favicon and browser tab title to match store brand
+  // Dynamically update website favicon and browser tab title to match store brand & theme
   useEffect(() => {
-    // 1. Dynamic Favicon - force cache busting and eliminate any stale SVG links
-    const targetUrl = shop?.logoUrl || '/icon.png?v=20261123c';
+    const applyFavicon = () => {
+      const isDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
+      const defaultFavicon = isDark
+        ? '/favicon-dark.png?v=20261214b'
+        : '/logo-transparent.png?v=20261214b';
+      const targetUrl = shop?.logoUrl || defaultFavicon;
 
-    // Remove any conflicting old icon tags (including stale SVG links)
-    try {
-      const existingIcons = document.querySelectorAll("link[rel*='icon'], link[type='image/svg+xml']");
-      existingIcons.forEach((el) => el.remove());
-    } catch { }
+      try {
+        const existingIcons = document.querySelectorAll("link[rel*='icon'], link[type='image/svg+xml']");
+        existingIcons.forEach((el) => el.remove());
+      } catch { }
 
-    const newFavicon = document.createElement('link');
-    newFavicon.id = 'app-favicon';
-    newFavicon.rel = 'icon';
-    newFavicon.type = 'image/png';
-    newFavicon.setAttribute('sizes', 'any');
-    newFavicon.href = targetUrl;
-    document.head.appendChild(newFavicon);
+      if (!shop?.logoUrl) {
+        const lightIcon = document.createElement('link');
+        lightIcon.rel = 'icon';
+        lightIcon.type = 'image/png';
+        lightIcon.media = '(prefers-color-scheme: light)';
+        lightIcon.href = '/logo-transparent.png?v=20261214b';
+        document.head.appendChild(lightIcon);
 
-    const newShortcut = document.createElement('link');
-    newShortcut.rel = 'shortcut icon';
-    newShortcut.type = 'image/x-icon';
-    newShortcut.href = `/favicon.ico?v=20261123c`;
-    document.head.appendChild(newShortcut);
+        const darkIcon = document.createElement('link');
+        darkIcon.rel = 'icon';
+        darkIcon.type = 'image/png';
+        darkIcon.media = '(prefers-color-scheme: dark)';
+        darkIcon.href = '/favicon-dark.png?v=20261214b';
+        document.head.appendChild(darkIcon);
+      }
 
-    // 2. Apple Touch Icon (mobile homescreen)
-    let appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
-    if (!appleIcon) {
-      appleIcon = document.createElement('link');
-      appleIcon.id = 'app-apple-touch-icon';
-      appleIcon.rel = 'apple-touch-icon';
-      document.head.appendChild(appleIcon);
-    }
-    appleIcon.href = targetUrl;
+      const newFavicon = document.createElement('link');
+      newFavicon.id = 'app-favicon';
+      newFavicon.rel = 'icon';
+      newFavicon.type = 'image/png';
+      newFavicon.setAttribute('sizes', 'any');
+      newFavicon.href = targetUrl;
+      document.head.appendChild(newFavicon);
 
-    // 3. Dynamic Browser Tab Title
+      let appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
+      if (!appleIcon) {
+        appleIcon = document.createElement('link');
+        appleIcon.id = 'app-apple-touch-icon';
+        appleIcon.rel = 'apple-touch-icon';
+        document.head.appendChild(appleIcon);
+      }
+      appleIcon.href = shop?.logoUrl || '/icon.png?v=20261214b';
+    };
+
+    applyFavicon();
+
+    const mq = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+    const onThemeChange = () => applyFavicon();
+    mq?.addEventListener?.('change', onThemeChange);
+
     if (shop?.name) {
-      document.title = `${shop.name} | Cloud POS & Billing`;
+      document.title = `${shop.name} | Atriowings Billing Software`;
     } else {
-      document.title = 'Adaptive Billing | India-First Cloud POS & GST Invoicing';
+      document.title = 'Atriowings Billing Software';
     }
+
+    return () => {
+      mq?.removeEventListener?.('change', onThemeChange);
+    };
   }, [shop?.logoUrl, shop?.name]);
 
 
@@ -9525,7 +9547,7 @@ export function App() {
   if (loading) {
     return (
       <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center' }}>
-        <p style={{ color: '#94a3b8', fontSize: '1.1rem' }}>Loading Adaptive Billing...</p>
+        <p style={{ color: '#94a3b8', fontSize: '1.1rem' }}>Loading Atriowings Billing Software...</p>
       </div>
     );
   }
@@ -9938,11 +9960,15 @@ export function App() {
                   setIsMobileSidebarOpen(false);
                 }}
                 style={{ cursor: 'pointer' }}
-                title={`${shop?.name || 'Adaptive Billing'} · Cloud POS & GST`}
+                title={`${shop?.name || 'Atriowings Billing Software'} · Cloud POS & GST`}
               >
                 <div
                   className="sidebar-brand-icon"
-                  style={shop?.logoUrl ? { background: '#ffffff', padding: '3px' } : undefined}
+                  style={
+                    shop?.logoUrl
+                      ? { background: '#ffffff', padding: '3px', width: '44px', height: '44px' }
+                      : { background: 'transparent', border: 'none', boxShadow: 'none', padding: 0, width: '46px', height: '46px' }
+                  }
                 >
                   {shop?.logoUrl ? (
                     <img
@@ -9956,18 +9982,23 @@ export function App() {
                       }}
                     />
                   ) : (
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                      <path d="M12 2L2 22h20L12 2z" />
-                      <path d="M12 2v20" strokeWidth="1.5" strokeDasharray="2 2" />
-                    </svg>
+                    <img
+                      src="/logo-transparent.png"
+                      alt="Atriowings Billing Software"
+                      style={{
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'contain',
+                      }}
+                    />
                   )}
                 </div>
                 <div className="sidebar-brand-text">
-                  <span className="sidebar-brand-title" title={isDeveloperUser ? 'Developer Portal' : (shop?.name || 'Adaptive Billing')}>
-                    {isDeveloperUser ? 'Developer Portal' : (shop?.name || 'Adaptive Billing')}
+                  <span className="sidebar-brand-title" title={isDeveloperUser ? 'Developer Portal' : (shop?.name || 'Atriowings Billing Software')}>
+                    {isDeveloperUser ? 'Developer Portal' : (shop?.name || 'Atriowings Billing Software')}
                   </span>
                   <span className="sidebar-brand-subtitle">
-                    {isDeveloperUser ? 'A2Z Billing SaaS' : (shop?.businessType ? getBusinessLabel(shop.businessType) : 'Cloud POS & GST')}
+                    {isDeveloperUser ? 'Atriowings Billing Software' : (shop?.businessType ? getBusinessLabel(shop.businessType) : 'Atriowings Billing Software')}
                   </span>
                 </div>
               </div>
@@ -28727,7 +28758,7 @@ export function App() {
                     borderRadius: '12px',
                     padding: '0.75rem 1rem',
                     display: 'flex',
-                    justifyContent: 'space-between',
+                    justifyContent: 'space-around',
                     fontSize: '0.82rem',
                     color: '#334155',
                   }}
@@ -28737,9 +28768,6 @@ export function App() {
                   </span>
                   <span>
                     Status: <strong style={{ color: '#b91c1c' }}>EXPIRED</strong>
-                  </span>
-                  <span>
-                    Payment: <strong style={{ textTransform: 'uppercase' }}>{customerSubscription?.paymentStatus || 'TRIAL'}</strong>
                   </span>
                 </div>
 

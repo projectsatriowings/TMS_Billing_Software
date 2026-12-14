@@ -39,29 +39,41 @@ function splitFile(srcPath, outDir, baseName, chunkSize = 60 * 1024 * 1024) {
 }
 
 const outDir = path.resolve('release', 'bin');
-const exeSrc = path.resolve('release', 'A2Z Setup 0.1.0.exe');
-const zipSrc = path.resolve('release', 'A2Z-Billing-Windows-Setup.zip');
-const apkSrc = path.resolve('release', 'A2Z-Billing.apk');
+const exeName = 'Atriowings Billing Software Setup 0.1.0.exe';
+const zipName = 'Atriowings-Billing-Windows-Setup.zip';
+const apkName = 'Atriowings-Billing.apk';
+
+const exeSrc = path.resolve('release', exeName);
+const zipSrc = path.resolve('release', zipName);
+const apkSrc = fs.existsSync(path.resolve('release', apkName))
+  ? path.resolve('release', apkName)
+  : path.resolve('release', 'A2Z-Billing.apk');
+
+// Preserve existing APK manifest entry if APK binary isn't in release/
+let existingManifest = {};
+try {
+  existingManifest = JSON.parse(fs.readFileSync(path.join(outDir, 'manifest.json'), 'utf8'));
+} catch {}
+
+// Clean old setup/zip part files
+if (fs.existsSync(outDir)) {
+  for (const f of fs.readdirSync(outDir)) {
+    if (/^(a2z-setup|a2z-zip|atriowings-setup|atriowings-zip)\.part\d+$/i.test(f)) {
+      fs.unlinkSync(path.join(outDir, f));
+    }
+  }
+}
 
 console.log('Splitting files for Git distribution...');
-const exeMeta = splitFile(exeSrc, outDir, 'a2z-setup');
-const zipMeta = splitFile(zipSrc, outDir, 'a2z-zip');
-const apkMeta = splitFile(apkSrc, outDir, 'a2z-apk');
+const exeMeta = splitFile(exeSrc, outDir, 'atriowings-setup');
+const zipMeta = splitFile(zipSrc, outDir, 'atriowings-zip');
+const apkMeta = fs.existsSync(apkSrc) ? splitFile(apkSrc, outDir, 'a2z-apk') : existingManifest.apk;
 
 const manifest = {
   version: '0.1.0',
-  exe: {
-    fileName: 'A2Z Setup 0.1.0.exe',
-    ...exeMeta,
-  },
-  zip: {
-    fileName: 'A2Z-Billing-Windows-Setup.zip',
-    ...zipMeta,
-  },
-  apk: {
-    fileName: 'A2Z-Billing.apk',
-    ...apkMeta,
-  },
+  exe: exeMeta ? { fileName: exeName, ...exeMeta } : existingManifest.exe,
+  zip: zipMeta ? { fileName: zipName, ...zipMeta } : existingManifest.zip,
+  apk: apkMeta ? (apkMeta.fileName ? apkMeta : { fileName: apkName, ...apkMeta }) : existingManifest.apk,
 };
 
 fs.writeFileSync(path.join(outDir, 'manifest.json'), JSON.stringify(manifest, null, 2));

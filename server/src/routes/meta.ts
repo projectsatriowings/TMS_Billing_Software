@@ -73,11 +73,11 @@ function readManifestEntry(binDir: string | null, type: 'exe' | 'zip' | 'apk'): 
 function ensureReleaseFile(type: 'exe' | 'zip' | 'apk'): { filePath: string; size: number } | null {
   let targetName: string;
   if (type === 'exe') {
-    targetName = 'A2Z Setup 0.1.0.exe';
+    targetName = 'Atriowings Billing Software Setup 0.1.0.exe';
   } else if (type === 'zip') {
-    targetName = 'A2Z-Billing-Windows-Setup.zip';
+    targetName = 'Atriowings-Billing-Windows-Setup.zip';
   } else {
-    targetName = 'A2Z-Billing.apk';
+    targetName = 'Atriowings-Billing.apk';
   }
 
   const binDir = findBinDir();
@@ -233,8 +233,8 @@ export function registerMeta(r: Router) {
       ctx,
       'exe',
       'application/vnd.microsoft.portable-executable',
-      'A2Z Setup 0.1.0.exe',
-      'A2Z Desktop Setup (.exe) is not available on this server.',
+      'Atriowings Billing Software Setup 0.1.0.exe',
+      'Atriowings Billing Software Setup (.exe) is not available on this server.',
     );
   r.get('/api/download/desktop', serveDesktopExe);
   r.add('HEAD', '/api/download/desktop', serveDesktopExe);
