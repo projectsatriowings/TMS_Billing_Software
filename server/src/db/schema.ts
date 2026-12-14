@@ -3069,4 +3069,49 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 105,
+    statements: [
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS plan_code TEXT`,
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS pro_store_option INTEGER`,
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS gateway TEXT`,
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS gateway_order_id TEXT`,
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS gateway_payment_id TEXT`,
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS failure_reason TEXT`,
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS metadata JSONB NOT NULL DEFAULT '{}'::jsonb`,
+      `ALTER TABLE platform_payment_orders ADD COLUMN IF NOT EXISTS verified_at TIMESTAMPTZ`,
+      `CREATE INDEX IF NOT EXISTS idx_platform_orders_tenant ON platform_payment_orders (tenant_id, created_at DESC)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_platform_orders_gw_order_uq ON platform_payment_orders (gateway_order_id) WHERE gateway_order_id IS NOT NULL`,
+      `CREATE TABLE IF NOT EXISTS platform_payment_webhook_events (
+        id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL UNIQUE,
+        gateway TEXT NOT NULL DEFAULT 'razorpay',
+        event_type TEXT NOT NULL,
+        tenant_id TEXT REFERENCES tenants(id) ON DELETE SET NULL,
+        payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+        processed_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_platform_webhook_events_tenant ON platform_payment_webhook_events (tenant_id, processed_at DESC)`,
+      `CREATE TABLE IF NOT EXISTS platform_feature_prices (
+        feature_key TEXT PRIMARY KEY,
+        monthly_price_inr INTEGER NOT NULL,
+        updated_by TEXT,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+      `CREATE TABLE IF NOT EXISTS addon_requests (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        feature_key TEXT NOT NULL,
+        billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+        amount_minor BIGINT NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'pending',
+        payment_order_id TEXT,
+        payment_ref TEXT,
+        notes TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_addon_requests_tenant ON addon_requests (tenant_id, created_at DESC)`,
+    ],
+  },
 ];

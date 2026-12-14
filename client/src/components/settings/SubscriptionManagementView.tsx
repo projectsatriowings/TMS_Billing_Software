@@ -4,12 +4,14 @@ import {
   fetchPublicPlans,
   requestPlanRenewalOrUpgrade,
   requestAddonFeaturePurchase,
+  retryTenantProvisioning,
   type CustomerSubscription,
   type SubscriptionPlan,
   type PlanFeatureDef,
 } from '../../api';
 import { PLAN_FEATURES, DEFAULT_FEATURE_ADDON_PRICES_MINOR, formatTrialCountdown } from '../../../../shared/plans.ts';
-import { Crown, RefreshCw, CheckCircle2, Lock, Clock, AlertTriangle, ArrowUpRight, Layers, ShieldCheck } from 'lucide-react';
+import { RazorpayCheckout } from '../payment/RazorpayCheckout';
+import { Crown, RefreshCw, CheckCircle2, Lock, Clock, AlertTriangle, ArrowUpRight, Layers, ShieldCheck, RotateCcw } from 'lucide-react';
 
 interface Props {
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
@@ -58,6 +60,9 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
   const [addonPaymentRef, setAddonPaymentRef] = useState('');
   const [addonNotes, setAddonNotes] = useState('');
   const [submittingAddon, setSubmittingAddon] = useState(false);
+  const [showManualRenew, setShowManualRenew] = useState(false);
+  const [showManualAddon, setShowManualAddon] = useState(false);
+  const [retryingProvision, setRetryingProvision] = useState(false);
 
   const showToastRef = useRef(showToast);
   useEffect(() => {
@@ -144,6 +149,24 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
       showToastRef.current(err?.message || 'Failed to request add-on feature', 'error');
     } finally {
       setSubmittingAddon(false);
+    }
+  };
+
+  const handleRetryProvisioning = async () => {
+    setRetryingProvision(true);
+    try {
+      const res = await retryTenantProvisioning();
+      if (res.subscription) setSubscription(res.subscription);
+      window.dispatchEvent(new Event('subscription_updated'));
+      if (res.success) {
+        showToast('Workspace setup completed!', 'success');
+      } else {
+        showToast(res.provisioning?.error || 'Workspace setup is still pending.', 'warning');
+      }
+    } catch (err: any) {
+      showToast(err?.message || 'Failed to retry workspace setup', 'error');
+    } finally {
+      setRetryingProvision(false);
     }
   };
 
@@ -283,6 +306,43 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
             <span>
               Pending upgrade/renewal request: <strong>{subscription.requestedPlanCode}</strong> ({subscription.requestedBillingCycle || 'monthly'}). Your current plan access remains uninterrupted while payment verification completes.
             </span>
+          </div>
+        )}
+
+        {subscription && (subscription.provisioningStatus === 'provisioning' || subscription.provisioningStatus === 'provisioning_failed') && (
+          <div
+            style={{
+              marginTop: '1rem',
+              padding: '0.85rem 1rem',
+              borderRadius: '10px',
+              background: '#fffbeb',
+              border: '1px solid #fde68a',
+              color: '#92400e',
+              fontSize: '0.85rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '0.75rem',
+              fontWeight: 600,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertTriangle size={16} />
+              <span>
+                {subscription.provisioningStatus === 'provisioning_failed'
+                  ? `Payment verified, but workspace setup failed${subscription.provisioningError ? `: ${subscription.provisioningError}` : '.'}`
+                  : 'Payment verified! Your isolated workspace is currently being provisioned.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={handleRetryProvisioning}
+              disabled={retryingProvision}
+            >
+              <RotateCcw size={14} /> {retryingProvision ? 'Retrying...' : 'Retry Workspace Setup'}
+            </button>
           </div>
         )}
 
@@ -600,24 +660,18 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
         const totalAddonMinor = addonCycle === 'yearly' ? monthlyAddonMinor * 12 : monthlyAddonMinor;
         return (
           <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.55)', zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-            <form
-              onSubmit={handleAddonSubmit}
+            <div
               className="modal-card"
               style={{ background: '#ffffff', borderRadius: '16px', width: '100%', maxWidth: '480px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 24px 48px rgba(15, 23, 42, 0.22)' }}
             >
-              <div style={{ padding: '1rem 1.35rem', borderBottom: '1px solid #e2e8f0', flexShrink: 0 }}>
+              <div style={{ padding: '1rem 1.35rem', borderBottom: '1px solid #e2e8f0', flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800 }}>Unlock Add-on Feature</h3>
+                <button type="button" className="btn btn-secondary" onClick={() => { setAddonTarget(null); setShowManualAddon(false); }}>Close</button>
               </div>
               <div style={{ padding: '1.2rem 1.35rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                 <div style={{ border: '1px solid #e2e8f0', borderRadius: '10px', padding: '0.85rem', background: '#f8fafc' }}>
                   <div style={{ fontSize: '0.92rem', fontWeight: 800, color: '#0f172a' }}>{addonTarget.label}</div>
                   <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '3px' }}>{addonTarget.description}</div>
-                  <div style={{ marginTop: '0.55rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.84rem' }}>
-                    <span style={{ color: '#475569', fontWeight: 600 }}>{subscription.planCode} Add-on Tariff</span>
-                    <strong style={{ fontSize: '1rem', color: '#3b1e36' }}>
-                      {fmtRupees(totalAddonMinor)} / {addonCycle === 'yearly' ? 'yr' : 'mo'}
-                    </strong>
-                  </div>
                 </div>
                 <div>
                   <label className="field-label">Billing Cycle</label>
@@ -626,82 +680,157 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
                     <option value="yearly">Yearly ({fmtRupees(monthlyAddonMinor * 12)}/yr)</option>
                   </select>
                 </div>
-                <div>
-                  <label className="field-label">Payment Reference / UPI TXN ID (Optional)</label>
-                  <input type="text" className="form-input" style={{ width: '100%' }} value={addonPaymentRef} onChange={(e) => setAddonPaymentRef(e.target.value)} placeholder="Enter UTR / Transaction ID if paid" />
-                </div>
-                <div>
-                  <label className="field-label">Notes (Optional)</label>
-                  <textarea className="form-input" rows={2} style={{ width: '100%' }} value={addonNotes} onChange={(e) => setAddonNotes(e.target.value)} placeholder="Any remarks for verification..." />
-                </div>
-              </div>
-              <div style={{ padding: '0.85rem 1.35rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '8px', flexShrink: 0, background: '#f8fafc' }}>
-                <button type="button" className="btn btn-secondary" onClick={() => setAddonTarget(null)}>Cancel</button>
-                <button type="submit" className="btn btn-primary" disabled={submittingAddon}>
-                  {submittingAddon ? 'Submitting...' : `Request Add-on (${fmtRupees(totalAddonMinor)})`}
+
+                <RazorpayCheckout
+                  orderParams={{
+                    featureKey: addonTarget.key,
+                    billingCycle: addonCycle,
+                  }}
+                  amountLabel={`${fmtRupees(totalAddonMinor)} / ${addonCycle === 'yearly' ? 'yr' : 'mo'}`}
+                  title={`Add-on: ${addonTarget.label}`}
+                  subtitle={`${subscription.planCode} Add-on Tariff • Instant unlock`}
+                  prefill={{
+                    name: subscription.ownerName || '',
+                    email: subscription.email || '',
+                    contact: subscription.phone || '',
+                  }}
+                  buttonLabel={`Pay ${fmtRupees(totalAddonMinor)} & Unlock`}
+                  onSuccess={(result) => {
+                    if (result.subscription) setSubscription(result.subscription);
+                    window.dispatchEvent(new Event('subscription_updated'));
+                    showToastRef.current(`${addonTarget.label} unlocked!`, 'success');
+                    setAddonTarget(null);
+                    setShowManualAddon(false);
+                  }}
+                  onFailure={(msg) => showToastRef.current(msg, 'error')}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setShowManualAddon((v) => !v)}
+                  style={{ background: 'none', border: 'none', color: '#64748b', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', textAlign: 'left', padding: 0 }}
+                >
+                  {showManualAddon ? 'Hide manual bank/UPI reference' : 'Already paid via Bank/UPI? Submit reference manually'}
                 </button>
+
+                {showManualAddon && (
+                  <form onSubmit={handleAddonSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '0.75rem', borderRadius: '10px', border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                    <div>
+                      <label className="field-label">Payment Reference / UPI TXN ID (Optional)</label>
+                      <input type="text" className="form-input" style={{ width: '100%' }} value={addonPaymentRef} onChange={(e) => setAddonPaymentRef(e.target.value)} placeholder="Enter UTR / Transaction ID if paid" />
+                    </div>
+                    <div>
+                      <label className="field-label">Notes (Optional)</label>
+                      <textarea className="form-input" rows={2} style={{ width: '100%' }} value={addonNotes} onChange={(e) => setAddonNotes(e.target.value)} placeholder="Any remarks for verification..." />
+                    </div>
+                    <button type="submit" className="btn btn-secondary" disabled={submittingAddon}>
+                      {submittingAddon ? 'Submitting...' : `Submit Manual Request (${fmtRupees(totalAddonMinor)})`}
+                    </button>
+                  </form>
+                )}
               </div>
-            </form>
+            </div>
           </div>
         );
       })()}
 
       {/* Renew / Upgrade Request Modal */}
-      {showRenewModal && (
-        <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.55)', zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-          <form
-            onSubmit={handleRequestSubmit}
-            className="modal-card"
-            style={{ background: '#ffffff', borderRadius: '16px', width: '100%', maxWidth: '520px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 24px 48px rgba(15, 23, 42, 0.22)' }}
-          >
-            <div style={{ padding: '1rem 1.35rem', borderBottom: '1px solid #e2e8f0', flexShrink: 0 }}>
-              <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800 }}>Request Plan Renewal / Upgrade</h3>
-            </div>
-            <div style={{ padding: '1.25rem 1.35rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-              <div>
-                <label className="field-label">Select Plan</label>
-                <select className="form-input" style={{ width: '100%' }} value={reqPlanCode} onChange={(e) => setReqPlanCode(e.target.value)}>
-                  {(plans.length ? plans : [{ code: 'STANDARD', name: 'Standard Plan' }, { code: 'PRO', name: 'Pro Plan' }, { code: 'PREMIUM', name: 'Premium Enterprise' }]).map((p) => (
-                    <option key={p.code} value={p.code}>
-                      {p.name} ({p.code})
-                    </option>
-                  ))}
-                </select>
+      {showRenewModal && (() => {
+        const chosenPlan =
+          plans.find((p) => String(p.code).toUpperCase() === reqPlanCode.toUpperCase()) ||
+          plans[0];
+        const chosenMinor = reqCycle === 'yearly' ? Number(chosenPlan?.yearlyPriceMinor || 0) : Number(chosenPlan?.monthlyPriceMinor || 0);
+        return (
+          <div className="modal-overlay" style={{ position: 'fixed', inset: 0, background: 'rgba(15, 23, 42, 0.55)', zIndex: 1100, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+            <div
+              className="modal-card"
+              style={{ background: '#ffffff', borderRadius: '16px', width: '100%', maxWidth: '520px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 24px 48px rgba(15, 23, 42, 0.22)' }}
+            >
+              <div style={{ padding: '1rem 1.35rem', borderBottom: '1px solid #e2e8f0', flexShrink: 0, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 800 }}>Renew / Upgrade Plan</h3>
+                <button type="button" className="btn btn-secondary" onClick={() => { setShowRenewModal(false); setShowManualRenew(false); }}>Close</button>
               </div>
-              {reqPlanCode === 'PRO' && (
+              <div style={{ padding: '1.25rem 1.35rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
                 <div>
-                  <label className="field-label">Store Count</label>
-                  <select className="form-input" style={{ width: '100%' }} value={reqProStores} onChange={(e) => setReqProStores(Number(e.target.value) === 5 ? 5 : 3)}>
-                    <option value={3}>3 Stores</option>
-                    <option value={5}>5 Stores</option>
+                  <label className="field-label">Select Plan</label>
+                  <select className="form-input" style={{ width: '100%' }} value={reqPlanCode} onChange={(e) => setReqPlanCode(e.target.value)}>
+                    {(plans.length ? plans : [{ code: 'STANDARD', name: 'Standard Plan' }, { code: 'PRO', name: 'Pro Plan' }, { code: 'PREMIUM', name: 'Premium Enterprise' }]).map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.name} ({p.code})
+                      </option>
+                    ))}
                   </select>
                 </div>
-              )}
-              <div>
-                <label className="field-label">Billing Cycle</label>
-                <select className="form-input" style={{ width: '100%' }} value={reqCycle} onChange={(e) => setReqCycle(e.target.value as 'monthly' | 'yearly')}>
-                  <option value="monthly">Monthly</option>
-                  <option value="yearly">Yearly</option>
-                </select>
-              </div>
-              <div>
-                <label className="field-label">Payment Reference / UPI TXN ID (Optional)</label>
-                <input type="text" className="form-input" style={{ width: '100%' }} value={reqPaymentRef} onChange={(e) => setReqPaymentRef(e.target.value)} placeholder="Enter UTR / Transaction ID if paid" />
-              </div>
-              <div>
-                <label className="field-label">Notes (Optional)</label>
-                <textarea className="form-input" rows={2} style={{ width: '100%' }} value={reqNotes} onChange={(e) => setReqNotes(e.target.value)} placeholder="Any remarks for verification..." />
+                {reqPlanCode === 'PRO' && (
+                  <div>
+                    <label className="field-label">Store Count</label>
+                    <select className="form-input" style={{ width: '100%' }} value={reqProStores} onChange={(e) => setReqProStores(Number(e.target.value) === 5 ? 5 : 3)}>
+                      <option value={3}>3 Stores</option>
+                      <option value={5}>5 Stores</option>
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label className="field-label">Billing Cycle</label>
+                  <select className="form-input" style={{ width: '100%' }} value={reqCycle} onChange={(e) => setReqCycle(e.target.value as 'monthly' | 'yearly')}>
+                    <option value="monthly">Monthly</option>
+                    <option value="yearly">Yearly</option>
+                  </select>
+                </div>
+
+                <RazorpayCheckout
+                  orderParams={{
+                    planCode: reqPlanCode,
+                    billingCycle: reqCycle,
+                    proStoreOption: reqPlanCode === 'PRO' ? reqProStores : undefined,
+                  }}
+                  amountLabel={chosenMinor > 0 ? `${fmtRupees(chosenMinor)} / ${reqCycle === 'yearly' ? 'yr' : 'mo'}` : 'Authoritative Plan Price'}
+                  title={`${chosenPlan?.name || reqPlanCode}${reqPlanCode === 'PRO' ? ` (${reqProStores} Stores)` : ''}`}
+                  subtitle={`${reqCycle === 'yearly' ? 'Yearly' : 'Monthly'} subscription`}
+                  prefill={{
+                    name: subscription?.ownerName || '',
+                    email: subscription?.email || '',
+                    contact: subscription?.phone || '',
+                  }}
+                  buttonLabel={chosenMinor > 0 ? `Pay ${fmtRupees(chosenMinor)} & Activate` : 'Pay & Activate Plan'}
+                  onSuccess={(result) => {
+                    if (result.subscription) setSubscription(result.subscription);
+                    window.dispatchEvent(new Event('subscription_updated'));
+                    showToast('Subscription activated successfully!', 'success');
+                    setShowRenewModal(false);
+                    setShowManualRenew(false);
+                  }}
+                  onFailure={(msg) => showToast(msg, 'error')}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => setShowManualRenew((v) => !v)}
+                  style={{ background: 'none', border: 'none', color: '#64748b', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer', textAlign: 'left', padding: 0 }}
+                >
+                  {showManualRenew ? 'Hide manual bank/UPI reference' : 'Already paid via Bank/UPI? Submit reference manually'}
+                </button>
+
+                {showManualRenew && (
+                  <form onSubmit={handleRequestSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', padding: '0.75rem', borderRadius: '10px', border: '1px solid #e2e8f0', background: '#f8fafc' }}>
+                    <div>
+                      <label className="field-label">Payment Reference / UPI TXN ID (Optional)</label>
+                      <input type="text" className="form-input" style={{ width: '100%' }} value={reqPaymentRef} onChange={(e) => setReqPaymentRef(e.target.value)} placeholder="Enter UTR / Transaction ID if paid" />
+                    </div>
+                    <div>
+                      <label className="field-label">Notes (Optional)</label>
+                      <textarea className="form-input" rows={2} style={{ width: '100%' }} value={reqNotes} onChange={(e) => setReqNotes(e.target.value)} placeholder="Any remarks for verification..." />
+                    </div>
+                    <button type="submit" className="btn btn-secondary" disabled={submitting}>
+                      {submitting ? 'Submitting...' : 'Submit Manual Request'}
+                    </button>
+                  </form>
+                )}
               </div>
             </div>
-            <div style={{ padding: '0.85rem 1.35rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', gap: '8px', flexShrink: 0, background: '#f8fafc' }}>
-              <button type="button" className="btn btn-secondary" onClick={() => setShowRenewModal(false)}>Cancel</button>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
-                {submitting ? 'Submitting...' : 'Submit Request'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+          </div>
+        );
+      })()}
     </div>
   );
 };

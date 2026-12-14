@@ -66,6 +66,11 @@ export const env = {
   tenantPoolMaxActive: Math.max(5, Number(process.env.TENANT_POOL_MAX_ACTIVE ?? 100)),
   jwtSecret,
   jwtTtlSeconds: Number(process.env.JWT_TTL_SECONDS ?? 60 * 60 * 24 * 7),
+  // Platform SaaS Razorpay Billing (Atriowings account — separate from shop-level POS payments)
+  platformRazorpayKeyId: (process.env.PLATFORM_RAZORPAY_KEY_ID ?? '').trim(),
+  platformRazorpayKeySecret: (process.env.PLATFORM_RAZORPAY_KEY_SECRET ?? '').trim(),
+  platformRazorpayWebhookSecret: (process.env.PLATFORM_RAZORPAY_WEBHOOK_SECRET ?? '').trim(),
+  platformWebhookSecret: (process.env.PLATFORM_WEBHOOK_SECRET ?? '').trim(),
   // Developer Mode & Platform Developer Account
   developerPasscode: (process.env.DEVELOPER_PASSCODE || 'dev@superadmin').trim(),
   developerEmail: (process.env.DEVELOPER_EMAIL || 'developer@billing.local').trim().toLowerCase(),

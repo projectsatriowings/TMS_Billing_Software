@@ -1,4 +1,4 @@
-import { requirePerm } from '../auth.ts';
+import { requireFeature, requirePerm } from '../auth.ts';
 import { bad, conflict, notFound, forbidden, FileResponse, V, type Router } from '../http.ts';
 import { newId } from '../security.ts';
 import { audit } from '../audit.ts';
@@ -17,7 +17,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 1. GST Overview Summary Cards
   // --------------------------------------------------------------------------
-  r.get('/api/gst/overview', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/overview', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const period = ctx.query.period || new Date().toISOString().slice(0, 7); // YYYY-MM
@@ -164,7 +164,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 2. Sales Register (Outward Supplies)
   // --------------------------------------------------------------------------
-  r.get('/api/gst/sales-register', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/sales-register', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const rawPeriod = (typeof ctx.query.period === 'string' ? ctx.query.period.trim() : '');
@@ -238,7 +238,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 3. Purchase Register (Inward Supplies: Goods Purchases + Operational Expenses)
   // --------------------------------------------------------------------------
-  r.get('/api/gst/purchase-register', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/purchase-register', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const rawPeriod = (typeof ctx.query.period === 'string' ? ctx.query.period.trim() : '');
@@ -350,7 +350,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 4. Combined ITC Register & Reconciliation
   // --------------------------------------------------------------------------
-  r.get('/api/gst/itc-register', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/itc-register', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const rawPeriod = (typeof ctx.query.period === 'string' ? ctx.query.period.trim() : '');
@@ -513,7 +513,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 5. Record/Update ITC Review Decision
   // --------------------------------------------------------------------------
-  r.post('/api/gst/itc-review', requirePerm('gst.manage'), async (ctx) => {
+  r.post('/api/gst/itc-review', requireFeature('gst_filing'), requirePerm('gst.manage'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const b = ctx.body ?? {};
 
@@ -612,7 +612,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 6. GSTR-2B Import & Auto-Reconciliation
   // --------------------------------------------------------------------------
-  r.post('/api/gst/gstr2b/import', requirePerm('gst.manage'), async (ctx) => {
+  r.post('/api/gst/gstr2b/import', requireFeature('gst_filing'), requirePerm('gst.manage'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const b = ctx.body ?? {};
 
@@ -914,7 +914,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 7. GSTR-3B Preparation
   // --------------------------------------------------------------------------
-  r.get('/api/gst/gstr3b', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/gstr3b', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const period = ctx.query.period || new Date().toISOString().slice(0, 7);
@@ -1027,7 +1027,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 8. Save GSTR-3B Return Status (Audit & Filing History)
   // --------------------------------------------------------------------------
-  r.post('/api/gst/gstr3b/save', requirePerm('gst.manage'), async (ctx) => {
+  r.post('/api/gst/gstr3b/save', requireFeature('gst_filing'), requirePerm('gst.manage'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const b = ctx.body ?? {};
 
@@ -1064,7 +1064,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
 
   // Sales Register CSV Export
-  r.get('/api/gst/sales-register/export', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/sales-register/export', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const rawPeriod = (typeof ctx.query.period === 'string' ? ctx.query.period.trim() : '');
@@ -1136,7 +1136,7 @@ export function registerGst(r: Router) {
   });
 
   // Purchase Register CSV Export
-  r.get('/api/gst/purchase-register/export', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/purchase-register/export', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const scope = await resolveBranchScope(ctx);
     const rawPeriod = (typeof ctx.query.period === 'string' ? ctx.query.period.trim() : '');
@@ -1415,11 +1415,11 @@ export function registerGst(r: Router) {
     return new FileResponse(csvContent, 'text/csv; charset=utf-8', filename);
   };
 
-  r.get('/api/gst/itc-reconciliation/export', requirePerm('gst.view'), exportItcRecon);
-  r.get('/api/gst/itc-register/export', requirePerm('gst.view'), exportItcRecon);
+  r.get('/api/gst/itc-reconciliation/export', requireFeature('gst_filing'), requirePerm('gst.view'), exportItcRecon);
+  r.get('/api/gst/itc-register/export', requireFeature('gst_filing'), requirePerm('gst.view'), exportItcRecon);
 
   // GSTR-3B Summary CSV Export
-  r.get('/api/gst/gstr3b/export', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/gstr3b/export', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const period = ctx.query.period || new Date().toISOString().slice(0, 7);
 
     // Re-use logic
@@ -1486,7 +1486,7 @@ export function registerGst(r: Router) {
   // --------------------------------------------------------------------------
   // 10. Filing History
   // --------------------------------------------------------------------------
-  r.get('/api/gst/history', requirePerm('gst.view'), async (ctx) => {
+  r.get('/api/gst/history', requireFeature('gst_filing'), requirePerm('gst.view'), async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const history = await ctx.db.query(
       `SELECT h.*, u.name AS filed_by_name
