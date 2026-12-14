@@ -175,15 +175,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   };
 
   const handleDownloadZip = () => {
-    triggerDownload('/api/download/desktop-zip', 'A2Z-Billing-Windows-Setup.zip');
+    triggerDownload('/api/download/desktop-zip', 'Atriowings-Billing-Windows-Setup.zip');
   };
 
   const handleDownloadInstaller = () => {
-    triggerDownload('/api/download/desktop', 'A2Z Setup 0.1.0.exe');
+    triggerDownload('/api/download/desktop', 'Atriowings Billing Software Setup 0.1.0.exe');
   };
 
   const handleDownloadApk = () => {
-    triggerDownload('/api/download/android', 'A2Z-Billing.apk');
+    triggerDownload('/api/download/android', 'Atriowings-Billing.apk');
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -571,7 +571,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({
                 />
                 <div>
                   <h3 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    A2Z Software Download
+                    Atriowings Software Download
                     <span style={{ fontSize: '0.7rem', background: '#F5EDF4', color: '#49364A', padding: '2px 8px', borderRadius: '9999px', fontWeight: 700 }}>
                       v0.1.0
                     </span>

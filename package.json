@@ -63,9 +63,9 @@
     "wait-on": "^9.5.1"
   },
   "build": {
-    "appId": "com.a2z.billing",
+    "appId": "com.atriowings.billing",
     "productName": "Atriowings Billing Software",
-    "copyright": "Copyright © 2026 A2Z",
+    "copyright": "Copyright © 2026 Atriowings",
     "directories": {
       "output": "release"
     },
