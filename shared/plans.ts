@@ -186,6 +186,28 @@ export interface FeatureAddonRequest {
   updatedAt?: string;
 }
 
+export interface ScheduledSubscription {
+  id: string;
+  tenantId: string;
+  subscriptionId?: string | null;
+  planId: string;
+  planCode: string;
+  planName: string;
+  proStoreOption?: number | null;
+  billingCycle: BillingCycle;
+  durationDays: number;
+  amountMinor: number;
+  paymentStatus: string;
+  paymentRef?: string | null;
+  orderId?: string | null;
+  purchaseDate: string;
+  scheduledStartDate: string;
+  scheduledExpiryDate: string;
+  status: 'scheduled' | 'active' | 'cancelled';
+  activatedAt?: string | null;
+  createdAt: string;
+}
+
 export interface CustomerSubscription {
   id: string;
   tenantId: string;
@@ -213,6 +235,7 @@ export interface CustomerSubscription {
   addonPrices?: Record<string, number>;
   pendingAddonRequests?: PendingAddonRequest[];
   addonRequests?: FeatureAddonRequest[];
+  scheduledUpgrades?: ScheduledSubscription[];
   isExpired: boolean;
   isAccessGranted: boolean;
   remainingDays: number;

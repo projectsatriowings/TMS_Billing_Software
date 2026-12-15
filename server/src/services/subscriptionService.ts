@@ -14,6 +14,7 @@ import {
   type PaymentStatus,
   type PendingAddonRequest,
   type PlanLimits,
+  type ScheduledSubscription,
   type SubscriptionHistoryEntry,
   type SubscriptionPlan,
   type SubscriptionStatus,
@@ -130,12 +131,42 @@ function formatAddonRequestRow(r: any): FeatureAddonRequest {
   };
 }
 
+function formatScheduledSubscriptionRow(r: any): ScheduledSubscription {
+  return {
+    id: r.id,
+    tenantId: r.tenantId ?? r.tenant_id,
+    subscriptionId: r.subscriptionId ?? r.subscription_id ?? null,
+    planId: r.planId ?? r.plan_id,
+    planCode: String(r.planCode ?? r.plan_code ?? 'STANDARD').toUpperCase(),
+    planName: String(r.planName ?? r.plan_name ?? r.planCode ?? r.plan_code ?? 'STANDARD'),
+    proStoreOption:
+      r.proStoreOption !== undefined && r.proStoreOption !== null
+        ? Number(r.proStoreOption)
+        : r.pro_store_option !== undefined && r.pro_store_option !== null
+          ? Number(r.pro_store_option)
+          : null,
+    billingCycle: (r.billingCycle ?? r.billing_cycle ?? 'monthly') as BillingCycle,
+    durationDays: Number(r.durationDays ?? r.duration_days ?? 30),
+    amountMinor: Number(r.amountMinor ?? r.amount_minor ?? 0),
+    paymentStatus: String(r.paymentStatus ?? r.payment_status ?? 'paid'),
+    paymentRef: r.paymentRef ?? r.payment_ref ?? null,
+    orderId: r.orderId ?? r.order_id ?? null,
+    purchaseDate: r.purchaseDate ?? r.purchase_date ?? r.createdAt ?? r.created_at,
+    scheduledStartDate: r.scheduledStartDate ?? r.scheduled_start_date,
+    scheduledExpiryDate: r.scheduledExpiryDate ?? r.scheduled_expiry_date,
+    status: (r.status || 'scheduled') as 'scheduled' | 'active' | 'cancelled',
+    activatedAt: r.activatedAt ?? r.activated_at ?? null,
+    createdAt: r.createdAt ?? r.created_at,
+  };
+}
+
 export function buildSubscriptionView(
   r: any,
   history?: SubscriptionHistoryEntry[],
   pendingAddonRequests?: PendingAddonRequest[],
   addonRequests?: FeatureAddonRequest[],
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  scheduledUpgrades?: ScheduledSubscription[]
 ): CustomerSubscription {
   const planCode = String(r.planCode ?? r.plan_code ?? r.subscriptionPlan ?? r.subscription_plan ?? 'STANDARD').toUpperCase();
   const planFeatures = normalizePlanFeatures(r.planFeatures ?? r.plan_features ?? r.features, planCode);
@@ -241,6 +272,7 @@ export function buildSubscriptionView(
     addonPrices: effectiveAddonPrices,
     pendingAddonRequests: mergedPending,
     addonRequests: allAddons,
+    scheduledUpgrades: scheduledUpgrades ?? [],
     isExpired: computed.isExpired,
     isAccessGranted: computed.isAccessGranted,
     remainingDays: computed.remainingDays,
@@ -521,8 +553,6 @@ async function syncExpiredSubscriptions(masterDb: DB, tenantId?: string): Promis
     [tenantId || '', tenantId || '']
   );
 
-  if (!candidates.length) return;
-
   for (const row of candidates) {
     const tId = String(row.tenantId ?? row.tenant_id);
     const prevStatus = String(row.status);
@@ -574,8 +604,183 @@ async function syncExpiredSubscriptions(masterDb: DB, tenantId?: string): Promis
             : 'Subscription period expired automatically',
         ]
       );
+
+      // Automatically activate the next scheduled upgrade if one is queued
+      const nextScheduled = await q.one<any>(
+        `SELECT * FROM scheduled_subscriptions
+         WHERE tenant_id = ? AND status = 'scheduled'
+         ORDER BY scheduled_start_date ASC
+         LIMIT 1 FOR UPDATE`,
+        [tId]
+      ).catch(() => undefined);
+
+      if (nextScheduled) {
+        const now = new Date();
+        const durationDays = Math.max(1, Number(nextScheduled.durationDays ?? nextScheduled.duration_days ?? 30));
+        const actStart = now;
+        const actExpiry = new Date(now.getTime() + durationDays * 86_400_000);
+        const nextPlanId = nextScheduled.planId ?? nextScheduled.plan_id;
+        const nextPlanCode = String(nextScheduled.planCode ?? nextScheduled.plan_code ?? 'STANDARD').toUpperCase();
+        const nextProOpt = nextScheduled.proStoreOption ?? nextScheduled.pro_store_option ?? null;
+        const nextCycle = String(nextScheduled.billingCycle ?? nextScheduled.billing_cycle ?? 'monthly');
+        const nextAmt = Number(nextScheduled.amountMinor ?? nextScheduled.amount_minor ?? 0);
+        const nextPayRef = nextScheduled.paymentRef ?? nextScheduled.payment_ref ?? null;
+
+        await q.exec(
+          `UPDATE customer_subscriptions
+           SET plan_id = ?,
+               pro_store_option = ?,
+               billing_cycle = ?,
+               start_date = ?,
+               expiry_date = ?,
+               status = 'active',
+               payment_status = 'paid',
+               payment_amount_minor = ?,
+               payment_ref = ?,
+               activated_at = now(),
+               updated_at = now()
+           WHERE id = ?`,
+          [
+            nextPlanId,
+            nextProOpt,
+            nextCycle,
+            actStart.toISOString(),
+            actExpiry.toISOString(),
+            nextAmt,
+            nextPayRef,
+            row.id,
+          ]
+        );
+
+        await q.exec(
+          `UPDATE tenants
+           SET plan = ?,
+               subscription_plan = ?,
+               pro_store_option = ?,
+               subscription_status = 'active',
+               payment_status = 'paid',
+               updated_at = now()
+           WHERE id = ?`,
+          [nextPlanCode.toLowerCase(), nextPlanCode, nextProOpt, tId]
+        );
+
+        await q.exec(
+          `UPDATE scheduled_subscriptions
+           SET status = 'active', activated_at = now(), updated_at = now()
+           WHERE id = ?`,
+          [nextScheduled.id]
+        );
+
+        await q.exec(
+          `INSERT INTO subscription_history
+            (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+             previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+             start_date, expiry_date, performed_by_name, notes, metadata)
+           VALUES (?, ?, ?, ?, 'scheduled_upgrade_activated', ?, ?, 'expired', 'active', ?, ?, 'paid', ?, ?, ?, 'System', ?, ?::jsonb)`,
+          [
+            newId('subh'),
+            row.id,
+            tId,
+            row.customerUserId ?? row.customer_user_id ?? null,
+            row.planId ?? row.plan_id,
+            nextPlanId,
+            nextCycle,
+            nextAmt,
+            nextPayRef,
+            actStart.toISOString(),
+            actExpiry.toISOString(),
+            `Automatically activated scheduled ${nextPlanCode} upgrade upon previous plan expiry`,
+            j({ scheduledSubscriptionId: nextScheduled.id, planCode: nextPlanCode, proStoreOption: nextProOpt }),
+          ]
+        );
+      }
     });
 
+    subCache.delete(tId);
+  }
+
+  // Also activate any due scheduled upgrade for subscriptions already marked 'expired'
+  const dueScheduled = await masterDb.query<any>(
+    `SELECT ss.*, cs.id AS cs_id, cs.customer_user_id AS cs_customer_user_id, cs.plan_id AS cs_prev_plan_id
+     FROM scheduled_subscriptions ss
+     JOIN customer_subscriptions cs ON cs.tenant_id = ss.tenant_id
+     WHERE (? = '' OR ss.tenant_id = ?)
+       AND ss.status = 'scheduled'
+       AND cs.status = 'expired'
+       AND (
+         ss.scheduled_start_date <= now()
+         OR (ss.scheduled_start_date AT TIME ZONE 'Asia/Kolkata')::date <= (now() AT TIME ZONE 'Asia/Kolkata')::date
+       )
+     ORDER BY ss.scheduled_start_date ASC`,
+    [tenantId || '', tenantId || '']
+  ).catch(() => [] as any[]);
+
+  for (const sched of dueScheduled) {
+    const tId = String(sched.tenantId ?? sched.tenant_id);
+    await masterDb.tx(async (q) => {
+      const locked = await q.one<any>(
+        `SELECT * FROM scheduled_subscriptions WHERE id = ? AND status = 'scheduled' FOR UPDATE`,
+        [sched.id]
+      );
+      if (!locked) return;
+      const cs = await q.one<any>(
+        `SELECT id, status, plan_id, customer_user_id FROM customer_subscriptions WHERE tenant_id = ? FOR UPDATE`,
+        [tId]
+      );
+      if (!cs || cs.status !== 'expired') return;
+
+      const now = new Date();
+      const durationDays = Math.max(1, Number(locked.durationDays ?? locked.duration_days ?? 30));
+      const actStart = now;
+      const actExpiry = new Date(now.getTime() + durationDays * 86_400_000);
+      const nextPlanId = locked.planId ?? locked.plan_id;
+      const nextPlanCode = String(locked.planCode ?? locked.plan_code ?? 'STANDARD').toUpperCase();
+      const nextProOpt = locked.proStoreOption ?? locked.pro_store_option ?? null;
+      const nextCycle = String(locked.billingCycle ?? locked.billing_cycle ?? 'monthly');
+      const nextAmt = Number(locked.amountMinor ?? locked.amount_minor ?? 0);
+      const nextPayRef = locked.paymentRef ?? locked.payment_ref ?? null;
+
+      await q.exec(
+        `UPDATE customer_subscriptions
+         SET plan_id = ?, pro_store_option = ?, billing_cycle = ?, start_date = ?, expiry_date = ?,
+             status = 'active', payment_status = 'paid', payment_amount_minor = ?, payment_ref = ?,
+             activated_at = now(), updated_at = now()
+         WHERE id = ?`,
+        [nextPlanId, nextProOpt, nextCycle, actStart.toISOString(), actExpiry.toISOString(), nextAmt, nextPayRef, cs.id]
+      );
+      await q.exec(
+        `UPDATE tenants
+         SET plan = ?, subscription_plan = ?, pro_store_option = ?, subscription_status = 'active', payment_status = 'paid', updated_at = now()
+         WHERE id = ?`,
+        [nextPlanCode.toLowerCase(), nextPlanCode, nextProOpt, tId]
+      );
+      await q.exec(
+        `UPDATE scheduled_subscriptions SET status = 'active', activated_at = now(), updated_at = now() WHERE id = ?`,
+        [locked.id]
+      );
+      await q.exec(
+        `INSERT INTO subscription_history
+          (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+           previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+           start_date, expiry_date, performed_by_name, notes, metadata)
+         VALUES (?, ?, ?, ?, 'scheduled_upgrade_activated', ?, ?, 'expired', 'active', ?, ?, 'paid', ?, ?, ?, 'System', ?, ?::jsonb)`,
+        [
+          newId('subh'),
+          cs.id,
+          tId,
+          cs.customerUserId ?? cs.customer_user_id ?? null,
+          cs.planId ?? cs.plan_id,
+          nextPlanId,
+          nextCycle,
+          nextAmt,
+          nextPayRef,
+          actStart.toISOString(),
+          actExpiry.toISOString(),
+          `Automatically activated scheduled ${nextPlanCode} upgrade upon previous plan expiry`,
+          j({ scheduledSubscriptionId: locked.id, planCode: nextPlanCode, proStoreOption: nextProOpt }),
+        ]
+      );
+    });
     subCache.delete(tId);
   }
 }
@@ -596,7 +801,19 @@ export async function getTenantSubscription(
           cached.sub.status === 'active' ||
           cached.sub.status === 'payment_verified' ||
           cached.sub.status === 'provisioning');
-      if (!shouldExpireNow) {
+      const hasDueScheduled =
+        cached.sub.status === 'expired' &&
+        (cached.sub.scheduledUpgrades?.some((su) => {
+          const s = new Date(su.scheduledStartDate);
+          const now = new Date();
+          return (
+            s.getTime() <= now.getTime() ||
+            s.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }) <=
+              now.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+          );
+        }) ??
+          false);
+      if (!shouldExpireNow && !hasDueScheduled) {
         return cached.sub;
       }
       subCache.delete(tenantId);
@@ -656,6 +873,14 @@ export async function getTenantSubscription(
   ).catch(() => [] as any[]);
   const addonRequests = addonRows.map(formatAddonRequestRow);
 
+  const scheduledRows = await masterDb.query<any>(
+    `SELECT * FROM scheduled_subscriptions
+     WHERE tenant_id = ? AND status = 'scheduled'
+     ORDER BY scheduled_start_date ASC`,
+    [tenantId]
+  ).catch(() => [] as any[]);
+  const scheduledUpgrades = scheduledRows.map(formatScheduledSubscriptionRow);
+
   const pendingRows = await masterDb.query<any>(
     `SELECT id, tenant_id, billing_cycle, amount_minor, payment_ref, notes, metadata, created_at
      FROM subscription_history
@@ -667,7 +892,7 @@ export async function getTenantSubscription(
     .map(formatPendingAddonRow)
     .filter((a) => Boolean(a.featureKey));
 
-  const formatted = formatSubscriptionRow(row, history, pendingAddons, addonRequests);
+  const formatted = formatSubscriptionRow(row, history, pendingAddons, addonRequests, Date.now(), scheduledUpgrades);
   if (!opts.includeHistory) {
     subCache.set(tenantId, { sub: formatted, ts: Date.now() });
   }
@@ -730,6 +955,21 @@ export async function listAllCustomerSubscriptions(
     addonsByTenant.set(tId, arr);
   }
 
+  const allScheduledRows = await masterDb.query<any>(
+    `SELECT * FROM scheduled_subscriptions
+     WHERE status = 'scheduled'
+     ORDER BY scheduled_start_date ASC`
+  ).catch(() => [] as any[]);
+  const scheduledByTenant = new Map<string, ScheduledSubscription[]>();
+  for (const sr of allScheduledRows) {
+    const tId = String(sr.tenantId ?? sr.tenant_id ?? '');
+    if (!tId) continue;
+    const item = formatScheduledSubscriptionRow(sr);
+    const arr = scheduledByTenant.get(tId) || [];
+    arr.push(item);
+    scheduledByTenant.set(tId, arr);
+  }
+
   const pendingRows = await masterDb.query<any>(
     `SELECT id, tenant_id, billing_cycle, amount_minor, payment_ref, notes, metadata, created_at
      FROM subscription_history
@@ -753,7 +993,9 @@ export async function listAllCustomerSubscriptions(
       r,
       undefined,
       pendingByTenant.get(tId) || [],
-      addonsByTenant.get(tId) || []
+      addonsByTenant.get(tId) || [],
+      Date.now(),
+      scheduledByTenant.get(tId) || []
     );
   });
 
@@ -957,6 +1199,30 @@ export async function manageCustomerSubscription(
         notes,
       ]
     );
+
+    // Keep any queued scheduled upgrades aligned with updated expiryDate
+    const queuedUpgrades = await q.query<any>(
+      `SELECT id, duration_days FROM scheduled_subscriptions
+       WHERE tenant_id = ? AND status = 'scheduled'
+       ORDER BY scheduled_start_date ASC FOR UPDATE`,
+      [tenantId]
+    ).catch(() => [] as any[]);
+    if (queuedUpgrades.length > 0) {
+      let anchorMs = new Date(expiryDate).getTime();
+      if (Number.isNaN(anchorMs)) anchorMs = Date.now();
+      for (const qu of queuedUpgrades) {
+        const days = Math.max(1, Number(qu.durationDays ?? qu.duration_days ?? 30));
+        const nextStart = new Date(anchorMs + 86_400_000);
+        const nextEnd = new Date(nextStart.getTime() + days * 86_400_000);
+        await q.exec(
+          `UPDATE scheduled_subscriptions
+           SET scheduled_start_date = ?::timestamptz, scheduled_expiry_date = ?::timestamptz, updated_at = now()
+           WHERE id = ?`,
+          [nextStart.toISOString(), nextEnd.toISOString(), qu.id]
+        );
+        anchorMs = nextEnd.getTime();
+      }
+    }
   });
 
   // Trigger automated Neon DB provisioning in background when payment is verified/paid so API responds promptly
@@ -970,6 +1236,136 @@ export async function manageCustomerSubscription(
         console.error('[Provisioning] Auto-provision on activation failed:', err?.message);
       });
   }
+
+  invalidateSubscriptionCache(tenantId);
+  return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
+}
+
+export async function manageScheduledUpgrade(
+  masterDb: DB,
+  ctx: any,
+  tenantId: string,
+  scheduledId: string,
+  body: {
+    action: 'activate_now' | 'cancel' | 'reschedule';
+    scheduledStartDate?: string;
+    scheduledExpiryDate?: string;
+  }
+): Promise<CustomerSubscription> {
+  const existing = await getTenantSubscription(masterDb, tenantId, { skipCache: true });
+  const sched = await masterDb.one<any>(
+    `SELECT * FROM scheduled_subscriptions WHERE id = ? AND tenant_id = ? LIMIT 1`,
+    [scheduledId, tenantId]
+  );
+  if (!sched) throw notFound('Scheduled upgrade');
+
+  const action = body?.action || 'activate_now';
+  const actorId = ctx?.user?.id ?? null;
+  const actorName = ctx?.user?.name ?? 'Developer';
+
+  await masterDb.tx(async (q) => {
+    if (action === 'cancel') {
+      await q.exec(
+        `UPDATE scheduled_subscriptions SET status = 'cancelled', updated_at = now() WHERE id = ?`,
+        [scheduledId]
+      );
+      await q.exec(
+        `INSERT INTO subscription_history
+          (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+           previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+           start_date, expiry_date, performed_by, performed_by_name, notes, metadata)
+         VALUES (?, ?, ?, ?, 'scheduled_upgrade_cancelled', ?, ?, 'scheduled', 'cancelled', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)`,
+        [
+          newId('subh'),
+          existing.id,
+          tenantId,
+          existing.customerUserId ?? null,
+          existing.planId,
+          sched.planId ?? sched.plan_id,
+          sched.billingCycle ?? sched.billing_cycle ?? 'monthly',
+          Number(sched.amountMinor ?? sched.amount_minor ?? 0),
+          sched.paymentStatus ?? sched.payment_status ?? 'paid',
+          sched.paymentRef ?? sched.payment_ref ?? null,
+          sched.scheduledStartDate ?? sched.scheduled_start_date,
+          sched.scheduledExpiryDate ?? sched.scheduled_expiry_date,
+          actorId,
+          actorName,
+          `Scheduled ${sched.planCode ?? sched.plan_code} upgrade cancelled by Developer`,
+          j({ scheduledSubscriptionId: scheduledId }),
+        ]
+      );
+      return;
+    }
+
+    if (action === 'reschedule') {
+      const startIso = body.scheduledStartDate ? new Date(body.scheduledStartDate).toISOString() : (sched.scheduledStartDate ?? sched.scheduled_start_date);
+      const expIso = body.scheduledExpiryDate ? new Date(body.scheduledExpiryDate).toISOString() : (sched.scheduledExpiryDate ?? sched.scheduled_expiry_date);
+      await q.exec(
+        `UPDATE scheduled_subscriptions
+         SET scheduled_start_date = ?::timestamptz, scheduled_expiry_date = ?::timestamptz, updated_at = now()
+         WHERE id = ?`,
+        [startIso, expIso, scheduledId]
+      );
+      return;
+    }
+
+    // activate_now
+    const now = new Date();
+    const durationDays = Math.max(1, Number(sched.durationDays ?? sched.duration_days ?? 30));
+    const actStart = now;
+    const actExpiry = new Date(now.getTime() + durationDays * 86_400_000);
+    const nextPlanId = sched.planId ?? sched.plan_id;
+    const nextPlanCode = String(sched.planCode ?? sched.plan_code ?? 'STANDARD').toUpperCase();
+    const nextProOpt = sched.proStoreOption ?? sched.pro_store_option ?? null;
+    const nextCycle = String(sched.billingCycle ?? sched.billing_cycle ?? 'monthly');
+    const nextAmt = Number(sched.amountMinor ?? sched.amount_minor ?? 0);
+    const nextPayRef = sched.paymentRef ?? sched.payment_ref ?? null;
+
+    await q.exec(
+      `UPDATE customer_subscriptions
+       SET plan_id = ?, pro_store_option = ?, billing_cycle = ?, start_date = ?, expiry_date = ?,
+           status = 'active', payment_status = 'paid', payment_amount_minor = ?, payment_ref = ?,
+           activated_by = COALESCE(?, activated_by), activated_by_name = COALESCE(?, activated_by_name),
+           activated_at = now(), updated_at = now()
+       WHERE tenant_id = ?`,
+      [nextPlanId, nextProOpt, nextCycle, actStart.toISOString(), actExpiry.toISOString(), nextAmt, nextPayRef, actorId, actorName, tenantId]
+    );
+    await q.exec(
+      `UPDATE tenants
+       SET plan = ?, subscription_plan = ?, pro_store_option = ?, subscription_status = 'active', payment_status = 'paid', updated_at = now()
+       WHERE id = ?`,
+      [nextPlanCode.toLowerCase(), nextPlanCode, nextProOpt, tenantId]
+    );
+    await q.exec(
+      `UPDATE scheduled_subscriptions SET status = 'active', activated_at = now(), updated_at = now() WHERE id = ?`,
+      [scheduledId]
+    );
+    await q.exec(
+      `INSERT INTO subscription_history
+        (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+         previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+         start_date, expiry_date, performed_by, performed_by_name, notes, metadata)
+       VALUES (?, ?, ?, ?, 'scheduled_upgrade_activated', ?, ?, ?, 'active', ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?::jsonb)`,
+      [
+        newId('subh'),
+        existing.id,
+        tenantId,
+        existing.customerUserId ?? null,
+        existing.planId,
+        nextPlanId,
+        existing.status,
+        nextCycle,
+        nextAmt,
+        nextPayRef,
+        actStart.toISOString(),
+        actExpiry.toISOString(),
+        actorId,
+        actorName,
+        `Scheduled ${nextPlanCode} upgrade activated immediately by Developer`,
+        j({ scheduledSubscriptionId: scheduledId, planCode: nextPlanCode, proStoreOption: nextProOpt }),
+      ]
+    );
+  });
 
   invalidateSubscriptionCache(tenantId);
   return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
@@ -1055,6 +1451,10 @@ export async function updateCustomerModuleOverrides(
   invalidateSubscriptionCache(tenantId);
   return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
 }
+
+
+
+
 
 export async function resolveCustomerAddonRequest(
   masterDb: DB,
@@ -1202,6 +1602,10 @@ export async function resolveCustomerAddonRequest(
   invalidateSubscriptionCache(tenantId);
   return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
 }
+
+
+
+
 
 export async function rechargeFeatureAddonByAdmin(
   masterDb: DB,
@@ -1444,6 +1848,10 @@ export async function rechargeFeatureAddonByAdmin(
   return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
 }
 
+
+
+
+
 export async function requestCustomerPlanChange(
   masterDb: DB,
   ctx: any,
@@ -1493,6 +1901,10 @@ export async function requestCustomerPlanChange(
   invalidateSubscriptionCache(tenantId);
   return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
 }
+
+
+
+
 
 export async function requestCustomerAddonPurchase(
   masterDb: DB,
@@ -1584,6 +1996,10 @@ export async function requestCustomerAddonPurchase(
   invalidateSubscriptionCache(tenantId);
   return getTenantSubscription(masterDb, tenantId, { skipCache: true, includeHistory: true });
 }
+
+
+
+
 
 export type TenantCapacityKind = 'branch' | 'manager' | 'cashier' | 'counter' | 'product';
 

@@ -1071,7 +1071,12 @@ export function App() {
   useEffect(() => {
     const isLoginPage = view === 'login' || view === 'landing' || view === 'register';
     const isSuperAdmin = Boolean(
-      !isLoginPage && user && (user.role === 'owner' || user.role === 'admin' || String(user.role).toUpperCase() === 'SUPER_ADMIN')
+      !isLoginPage &&
+        user &&
+        (user.role === 'owner' ||
+          user.role === 'admin' ||
+          user.role === 'developer' ||
+          String(user.role).toUpperCase() === 'SUPER_ADMIN')
     );
     const isStoreManager = Boolean(
       !isLoginPage && user && (user.role === 'manager' || user.role === 'store_manager')
@@ -3659,42 +3664,39 @@ export function App() {
     }
   }, [user?.id, shop?.id]);
 
-  // Dynamically update website favicon and browser tab title to match store brand & theme
+  // Dynamically update website favicon (theme-aware Atriowings logo only) and browser tab title
   useEffect(() => {
     const applyFavicon = () => {
       const isDark = typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches;
       const defaultFavicon = isDark
         ? '/favicon-dark.png?v=20261214b'
         : '/logo-transparent.png?v=20261214b';
-      const targetUrl = shop?.logoUrl || defaultFavicon;
 
       try {
         const existingIcons = document.querySelectorAll("link[rel*='icon'], link[type='image/svg+xml']");
         existingIcons.forEach((el) => el.remove());
       } catch { }
 
-      if (!shop?.logoUrl) {
-        const lightIcon = document.createElement('link');
-        lightIcon.rel = 'icon';
-        lightIcon.type = 'image/png';
-        lightIcon.media = '(prefers-color-scheme: light)';
-        lightIcon.href = '/logo-transparent.png?v=20261214b';
-        document.head.appendChild(lightIcon);
+      const lightIcon = document.createElement('link');
+      lightIcon.rel = 'icon';
+      lightIcon.type = 'image/png';
+      lightIcon.media = '(prefers-color-scheme: light)';
+      lightIcon.href = '/logo-transparent.png?v=20261214b';
+      document.head.appendChild(lightIcon);
 
-        const darkIcon = document.createElement('link');
-        darkIcon.rel = 'icon';
-        darkIcon.type = 'image/png';
-        darkIcon.media = '(prefers-color-scheme: dark)';
-        darkIcon.href = '/favicon-dark.png?v=20261214b';
-        document.head.appendChild(darkIcon);
-      }
+      const darkIcon = document.createElement('link');
+      darkIcon.rel = 'icon';
+      darkIcon.type = 'image/png';
+      darkIcon.media = '(prefers-color-scheme: dark)';
+      darkIcon.href = '/favicon-dark.png?v=20261214b';
+      document.head.appendChild(darkIcon);
 
       const newFavicon = document.createElement('link');
       newFavicon.id = 'app-favicon';
       newFavicon.rel = 'icon';
       newFavicon.type = 'image/png';
       newFavicon.setAttribute('sizes', 'any');
-      newFavicon.href = targetUrl;
+      newFavicon.href = defaultFavicon;
       document.head.appendChild(newFavicon);
 
       let appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
@@ -3704,7 +3706,7 @@ export function App() {
         appleIcon.rel = 'apple-touch-icon';
         document.head.appendChild(appleIcon);
       }
-      appleIcon.href = shop?.logoUrl || '/icon.png?v=20261214b';
+      appleIcon.href = '/icon.png?v=20261214b';
     };
 
     applyFavicon();
@@ -3722,7 +3724,7 @@ export function App() {
     return () => {
       mq?.removeEventListener?.('change', onThemeChange);
     };
-  }, [shop?.logoUrl, shop?.name]);
+  }, [shop?.name]);
 
 
   // Real-time Promotions Evaluation Engine & BOGO Auto-Free Insertion
@@ -9870,7 +9872,7 @@ export function App() {
       branches={branches}
       onGlobalBranchChange={handleGlobalBranchChange}
     >
-      <div className={`app-container ${user?.role === 'cashier' ? 'theme-cashier' : ''} ${(user?.role === 'manager' || user?.role === 'store_manager') ? 'theme-manager' : ''} ${isSuperAdminUser ? 'theme-super-admin' : ''}`}>
+      <div className={`app-container ${user?.role === 'cashier' ? 'theme-cashier' : ''} ${(user?.role === 'manager' || user?.role === 'store_manager') ? 'theme-manager' : ''} ${(isSuperAdminUser || isDeveloperUser) ? 'theme-super-admin' : ''}`}>
         {/* Enterprise Custom Toast Notifications */}
         {toasts.length > 0 && (
           <div className="enterprise-toast-container" aria-live="polite">
@@ -10977,6 +10979,8 @@ export function App() {
                 gap: '0.75rem',
                 flexWrap: 'wrap',
                 padding: '0.6rem 1rem',
+                marginBottom: '0.75rem',
+                borderRadius: '10px',
                 background: isTrialEndedForClient
                   ? 'linear-gradient(90deg, #991b1b, #b91c1c)'
                   : 'linear-gradient(90deg, #b45309, #d97706)',
@@ -10989,7 +10993,11 @@ export function App() {
                 <Crown size={16} />
                 <span>
                   {isTrialEndedForClient
-                    ? `Trial Ended — Your ${customerSubscription?.planCode || ''} free trial has ended. Subscribe to restore full access.`
+                    ? customerSubscription?.paymentStatus === 'trial'
+                      ? `Trial Ended — Your ${customerSubscription?.planCode || ''} free trial has ended. Subscribe to restore full access.`
+                      : customerSubscription?.scheduledUpgrades && customerSubscription.scheduledUpgrades.length > 0
+                        ? `Subscription Expired — Your ${customerSubscription?.planCode || ''} plan has ended. Your scheduled ${customerSubscription.scheduledUpgrades[0].planCode} upgrade activates on ${new Date(customerSubscription.scheduledUpgrades[0].scheduledStartDate).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}.`
+                        : `Subscription Expired — Your ${customerSubscription?.planCode || ''} plan has ended. Renew or upgrade to restore full access.`
                     : `${trialCountdown?.headlineText} — Upgrade before expiry to keep uninterrupted access.`}
                 </span>
               </div>
@@ -18203,7 +18211,7 @@ export function App() {
                                     boxShadow: settingsLogoUrl ? '0 0 0 2px rgba(16, 185, 129, 0.25)' : 'none',
                                   }}
                                 />
-                                <span>{settingsLogoUrl ? 'Live: Favicon, Dashboard, Sidebar & Labels' : 'Default Brand Active'}</span>
+                                <span>{settingsLogoUrl ? 'Live: Sidebar & Bill Logo' : 'Default Brand Active'}</span>
                               </div>
                             </div>
 
@@ -20398,16 +20406,20 @@ export function App() {
             : isTargetWholesale
               ? `Wholesale Tax Invoice: ${targetInv?.number || ''}`
               : 'Retail Thermal Receipt Preview';
-          const previewUrl = isCreditNote
-            ? `/api/credit-notes/${printModalInvoiceId}/print?paper=thermal80`
-            : isTargetWholesale
-              ? `/api/invoices/${printModalInvoiceId}/print?paper=wholesale_a4`
-              : `/api/invoices/${printModalInvoiceId}/print?paper=thermal80`;
-          const printUrl = isCreditNote
-            ? `/api/credit-notes/${printModalInvoiceId}/print?paper=thermal80&autoprint=true`
-            : isTargetWholesale
-              ? `/api/invoices/${printModalInvoiceId}/print?paper=wholesale_a4&autoprint=true`
-              : `/api/invoices/${printModalInvoiceId}/print?paper=thermal80&autoprint=true`;
+          const previewUrl = withAuthToken(
+            isCreditNote
+              ? `/api/credit-notes/${printModalInvoiceId}/print?paper=thermal80`
+              : isTargetWholesale
+                ? `/api/invoices/${printModalInvoiceId}/print?paper=wholesale_a4`
+                : `/api/invoices/${printModalInvoiceId}/print?paper=thermal80`
+          );
+          const printUrl = withAuthToken(
+            isCreditNote
+              ? `/api/credit-notes/${printModalInvoiceId}/print?paper=thermal80&autoprint=true`
+              : isTargetWholesale
+                ? `/api/invoices/${printModalInvoiceId}/print?paper=wholesale_a4&autoprint=true`
+                : `/api/invoices/${printModalInvoiceId}/print?paper=thermal80&autoprint=true`
+          );
 
           return (
             <div
@@ -25389,7 +25401,7 @@ export function App() {
                   {/* Print Options */}
                   <div className="checkout-action-links">
                     <a
-                      href={`/api/invoices/${checkoutSuccess.invoiceId}/print?paper=thermal80&autoprint=true`}
+                      href={withAuthToken(`/api/invoices/${checkoutSuccess.invoiceId}/print?paper=thermal80&autoprint=true`)}
                       target="_blank"
                       rel="noreferrer"
                       className="btn btn-secondary checkout-action-btn"
@@ -27089,7 +27101,7 @@ export function App() {
 
                                     <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
                                       <a
-                                        href={`/api/credit-notes/${cn.id}/print?paper=thermal80&autoprint=true`}
+                                        href={withAuthToken(`/api/credit-notes/${cn.id}/print?paper=thermal80&autoprint=true`)}
                                         target="_blank"
                                         rel="noreferrer"
                                         style={{
@@ -27109,7 +27121,7 @@ export function App() {
                                         🖨️ Thermal
                                       </a>
                                       <a
-                                        href={`/api/credit-notes/${cn.id}/print?paper=a4`}
+                                        href={withAuthToken(`/api/credit-notes/${cn.id}/print?paper=a4`)}
                                         target="_blank"
                                         rel="noreferrer"
                                         style={{
@@ -27912,7 +27924,7 @@ export function App() {
                 {/* Action Buttons */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', marginBottom: '0.75rem' }}>
                   <a
-                    href={`/api/credit-notes/${creditNoteSuccess.creditNoteId}/print?paper=thermal80&autoprint=true`}
+                    href={withAuthToken(`/api/credit-notes/${creditNoteSuccess.creditNoteId}/print?paper=thermal80&autoprint=true`)}
                     target="_blank"
                     rel="noreferrer"
                     style={{
@@ -27930,7 +27942,7 @@ export function App() {
                     🖨️ Thermal 80mm
                   </a>
                   <a
-                    href={`/api/credit-notes/${creditNoteSuccess.creditNoteId}/print?paper=thermal58&autoprint=true`}
+                    href={withAuthToken(`/api/credit-notes/${creditNoteSuccess.creditNoteId}/print?paper=thermal58&autoprint=true`)}
                     target="_blank"
                     rel="noreferrer"
                     style={{
@@ -27950,7 +27962,7 @@ export function App() {
                 </div>
 
                 <a
-                  href={`/api/credit-notes/${creditNoteSuccess.creditNoteId}/print?paper=a4`}
+                  href={withAuthToken(`/api/credit-notes/${creditNoteSuccess.creditNoteId}/print?paper=a4`)}
                   target="_blank"
                   rel="noreferrer"
                   style={{

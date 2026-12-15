@@ -27,17 +27,21 @@ export const BillReceiptPreviewModal: React.FC<BillReceiptPreviewModalProps> = (
   const isWholesale = (targetInv?.invoiceType || (targetInv as any)?.invoice_type) === 'wholesale';
   const billNumber = targetInv?.number || (isCreditNote ? 'Credit Note' : 'Invoice');
 
-  const previewPath = isCreditNote
-    ? `/api/credit-notes/${invoiceId}/print?paper=thermal80`
-    : isWholesale
-      ? `/api/invoices/${invoiceId}/print?paper=wholesale_a4`
-      : `/api/invoices/${invoiceId}/print?paper=thermal80`;
+  const previewPath = withAuthToken(
+    isCreditNote
+      ? `/api/credit-notes/${invoiceId}/print?paper=thermal80`
+      : isWholesale
+        ? `/api/invoices/${invoiceId}/print?paper=wholesale_a4`
+        : `/api/invoices/${invoiceId}/print?paper=thermal80`
+  );
 
-  const printPath = isCreditNote
-    ? `/api/credit-notes/${invoiceId}/print?paper=thermal80&autoprint=true`
-    : isWholesale
-      ? `/api/invoices/${invoiceId}/print?paper=wholesale_a4&autoprint=true`
-      : `/api/invoices/${invoiceId}/print?paper=thermal80&autoprint=true`;
+  const printPath = withAuthToken(
+    isCreditNote
+      ? `/api/credit-notes/${invoiceId}/print?paper=thermal80&autoprint=true`
+      : isWholesale
+        ? `/api/invoices/${invoiceId}/print?paper=wholesale_a4&autoprint=true`
+        : `/api/invoices/${invoiceId}/print?paper=thermal80&autoprint=true`
+  );
 
   const fetchReceipt = async () => {
     if (!invoiceId) return;

@@ -307,6 +307,40 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
           </div>
         )}
 
+        {subscription?.scheduledUpgrades && subscription.scheduledUpgrades.length > 0 && (
+          <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            {subscription.scheduledUpgrades.map((su) => (
+              <div
+                key={su.id}
+                style={{
+                  padding: '0.75rem 1rem',
+                  borderRadius: '10px',
+                  background: '#eef2ff',
+                  border: '1px solid #c7d2fe',
+                  color: '#3730a3',
+                  fontSize: '0.83rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Clock size={16} />
+                  <span>
+                    <strong>Scheduled Upgrade: {su.planName || su.planCode}</strong> ({su.billingCycle.toUpperCase()}) — Activates automatically on{' '}
+                    <strong>{fmtDate(su.scheduledStartDate)}</strong> until <strong>{fmtDate(su.scheduledExpiryDate)}</strong>.
+                  </span>
+                </div>
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: '#ffffff', border: '1px solid #c7d2fe' }}>
+                  SCHEDULED
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {subscription?.requestedPlanCode && (
           <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', borderRadius: '10px', background: '#f5f3ff', border: '1px solid #ddd6fe', color: '#5b21b6', fontSize: '0.83rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Clock size={16} />
@@ -374,7 +408,9 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
               {subscription.isExpired
                 ? subscription.paymentStatus === 'trial'
                   ? `Trial Ended — Your free trial ended on ${fmtDate(subscription.expiryDate)}. Access is paused (not paid). Please upgrade or renew a plan below to continue.`
-                  : 'Your subscription period has expired. Please renew to unlock all features.'
+                  : subscription.scheduledUpgrades && subscription.scheduledUpgrades.length > 0
+                    ? `Your previous subscription period ended on ${fmtDate(subscription.expiryDate)}. Your scheduled ${subscription.scheduledUpgrades[0].planName || subscription.scheduledUpgrades[0].planCode} upgrade will activate automatically on ${fmtDate(subscription.scheduledUpgrades[0].scheduledStartDate)}.`
+                    : 'Your subscription period has expired. Please renew to unlock all features.'
                 : 'Your subscription is awaiting payment verification by the platform administrator.'}
             </span>
           </div>

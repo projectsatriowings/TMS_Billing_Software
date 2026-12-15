@@ -3157,4 +3157,32 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_sub_addon_req_feature ON subscription_addon_requests (tenant_id, feature_key, status)`,
     ],
   },
+  {
+    version: 107,
+    statements: [
+      `CREATE TABLE IF NOT EXISTS scheduled_subscriptions (
+        id TEXT PRIMARY KEY,
+        tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+        subscription_id TEXT REFERENCES customer_subscriptions(id) ON DELETE SET NULL,
+        plan_id TEXT NOT NULL REFERENCES subscription_plans(id),
+        plan_code TEXT NOT NULL,
+        plan_name TEXT,
+        pro_store_option INTEGER,
+        billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+        duration_days INTEGER NOT NULL DEFAULT 30,
+        amount_minor BIGINT NOT NULL DEFAULT 0,
+        payment_status TEXT NOT NULL DEFAULT 'paid',
+        payment_ref TEXT,
+        order_id TEXT,
+        purchase_date TIMESTAMPTZ NOT NULL DEFAULT now(),
+        scheduled_start_date TIMESTAMPTZ NOT NULL,
+        scheduled_expiry_date TIMESTAMPTZ NOT NULL,
+        status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'active', 'cancelled')),
+        activated_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_sched_sub_tenant ON scheduled_subscriptions (tenant_id, status, scheduled_start_date ASC)`,
+    ],
+  },
 ];

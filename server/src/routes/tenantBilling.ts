@@ -455,6 +455,97 @@ export async function markTenantPaymentVerifiedAndProvision(
       !Number.isNaN(prevExpiry.getTime()) &&
       prevExpiry.getTime() > now.getTime();
 
+    if (!isSamePlan && isCurrentlyActivePaid && prevExpiry) {
+      // Plan Upgrade while active subscription exists: preserve existing active plan & schedule upgrade
+      const lastScheduled = await q.one<any>(
+        `SELECT scheduled_expiry_date FROM scheduled_subscriptions
+         WHERE tenant_id = ? AND status = 'scheduled'
+         ORDER BY scheduled_expiry_date DESC
+         LIMIT 1 FOR UPDATE`,
+        [tenantId]
+      );
+
+      const anchorExpiryRaw = lastScheduled?.scheduledExpiryDate ?? lastScheduled?.scheduled_expiry_date;
+      const anchorExpiry = anchorExpiryRaw ? new Date(anchorExpiryRaw) : prevExpiry;
+      const validAnchor = Number.isNaN(anchorExpiry.getTime()) ? prevExpiry : anchorExpiry;
+
+      const scheduledStart = new Date(validAnchor.getTime() + 86_400_000);
+      const scheduledExpiry = new Date(scheduledStart.getTime() + durationDays * 86_400_000);
+      const schedId = newId('ss');
+
+      await q.exec(
+        `INSERT INTO scheduled_subscriptions
+          (id, tenant_id, subscription_id, plan_id, plan_code, plan_name, pro_store_option,
+           billing_cycle, duration_days, amount_minor, payment_status, payment_ref, order_id,
+           purchase_date, scheduled_start_date, scheduled_expiry_date, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?::timestamptz, ?::timestamptz, ?::timestamptz, 'scheduled')`,
+        [
+          schedId,
+          tenantId,
+          sub.id,
+          plan.id,
+          String(plan.code).toUpperCase(),
+          plan.name,
+          proStoreOption,
+          billingCycle,
+          durationDays,
+          amountMinor,
+          params.gatewayPaymentId,
+          order.id,
+          now.toISOString(),
+          scheduledStart.toISOString(),
+          scheduledExpiry.toISOString(),
+        ]
+      );
+
+      await q.exec(
+        `UPDATE platform_payment_orders
+         SET status = 'paid',
+             gateway_payment_id = ?,
+             payment_ref = ?,
+             failure_reason = NULL,
+             verified_at = now(),
+             updated_at = now()
+         WHERE id = ?`,
+        [params.gatewayPaymentId, params.gatewayPaymentId, order.id]
+      );
+
+      await q.exec(
+        `INSERT INTO subscription_history
+          (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+           previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+           start_date, expiry_date, performed_by, performed_by_name, notes, metadata)
+         VALUES (?, ?, ?, ?, 'upgrade_scheduled', ?, ?, ?, 'scheduled', ?, ?, 'paid', ?, ?::timestamptz, ?::timestamptz, ?, ?, ?, ?::jsonb)`,
+        [
+          newId('sh'),
+          sub.id,
+          tenantId,
+          sub.customerUserId ?? sub.customer_user_id ?? null,
+          prevPlanId,
+          plan.id,
+          sub.status,
+          billingCycle,
+          amountMinor,
+          params.gatewayPaymentId,
+          scheduledStart.toISOString(),
+          scheduledExpiry.toISOString(),
+          params.actorId ?? null,
+          params.actorName ?? 'Razorpay',
+          `Upgrade to ${String(plan.code).toUpperCase()} scheduled to activate after current plan expires`,
+          j({
+            scheduledSubscriptionId: schedId,
+            orderId: order.id,
+            gatewayOrderId,
+            gatewayPaymentId: params.gatewayPaymentId,
+            source: params.source,
+            proStoreOption,
+          }),
+        ]
+      );
+
+      return { alreadyProcessed: false, deduplicated: false, tenantId, order };
+    }
+
     let startDate: Date;
     let expiryDate: Date;
     let historyAction: string;
@@ -463,6 +554,25 @@ export async function markTenantPaymentVerifiedAndProvision(
       startDate = new Date(sub.startDate ?? sub.start_date ?? now.toISOString());
       expiryDate = new Date(prevExpiry.getTime() + durationDays * 86_400_000);
       historyAction = 'renewed';
+
+      // Shift any queued scheduled upgrades forward so no days are lost and no periods overlap
+      const shiftMs = durationDays * 86_400_000;
+      const queuedUpgrades = await q.query<any>(
+        `SELECT id, scheduled_start_date, scheduled_expiry_date FROM scheduled_subscriptions
+         WHERE tenant_id = ? AND status = 'scheduled'
+         ORDER BY scheduled_start_date ASC FOR UPDATE`,
+        [tenantId]
+      ).catch(() => [] as any[]);
+      for (const qu of queuedUpgrades) {
+        const qs = new Date(new Date(qu.scheduledStartDate ?? qu.scheduled_start_date).getTime() + shiftMs);
+        const qe = new Date(new Date(qu.scheduledExpiryDate ?? qu.scheduled_expiry_date).getTime() + shiftMs);
+        await q.exec(
+          `UPDATE scheduled_subscriptions
+           SET scheduled_start_date = ?::timestamptz, scheduled_expiry_date = ?::timestamptz, updated_at = now()
+           WHERE id = ?`,
+          [qs.toISOString(), qe.toISOString(), qu.id]
+        );
+      }
     } else {
       startDate = now;
       expiryDate = new Date(now.getTime() + durationDays * 86_400_000);

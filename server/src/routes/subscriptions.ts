@@ -8,6 +8,7 @@ import {
   listPlans,
   listSubscriptionHistory,
   manageCustomerSubscription,
+  manageScheduledUpgrade,
   rechargeFeatureAddonByAdmin,
   requestCustomerAddonPurchase,
   requestCustomerPlanChange,
@@ -152,6 +153,18 @@ export function registerSubscriptions(r: Router) {
       ctx.masterDb,
       ctx,
       ctx.params.tenantId,
+      ctx.body ?? {}
+    );
+    return { success: true, subscription };
+  });
+
+  r.post('/api/admin/subscriptions/:tenantId/scheduled/:scheduledId', requireUser, async (ctx) => {
+    assertDeveloper(ctx.user);
+    const subscription = await manageScheduledUpgrade(
+      ctx.masterDb,
+      ctx,
+      ctx.params.tenantId,
+      ctx.params.scheduledId,
       ctx.body ?? {}
     );
     return { success: true, subscription };
