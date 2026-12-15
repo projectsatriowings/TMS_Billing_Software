@@ -160,7 +160,7 @@ export class RazorpayCheckoutController {
         key: order.keyId,
         amount: order.amountMinor,
         currency: order.currency || 'INR',
-        name: meta?.brandName || 'Atriowings Textiles Billing',
+        name: meta?.brandName || 'Atriowings Billing Software',
         description:
           meta?.description ||
           (order.featureLabel
@@ -218,7 +218,11 @@ export class RazorpayCheckoutController {
 
   private async verifyPayment(
     order: CreateOrderResponse,
-    response: { razorpay_order_id: string; razorpay_payment_id: string; razorpay_signature: string }
+    response: {
+      razorpay_order_id: string;
+      razorpay_payment_id: string;
+      razorpay_signature: string;
+    }
   ): Promise<void> {
     this.callbacks.onStateChange('verifying', 'Verifying payment signature...');
     try {

@@ -8,6 +8,8 @@ import type {
   PlanFeatureDef,
   PlanFeaturesPayload,
   PlanLimits,
+  FeatureAddonRequest,
+  ScheduledSubscription,
 } from '../../shared/plans.ts';
 export type {
   SubscriptionPlan,
@@ -16,6 +18,8 @@ export type {
   PlanFeatureDef,
   PlanFeaturesPayload,
   PlanLimits,
+  FeatureAddonRequest,
+  ScheduledSubscription,
 };
 
 export const getToken = (): string =>
@@ -4636,6 +4640,45 @@ export const adminResolveAddonRequest = (
     {
       method: 'POST',
       body: JSON.stringify({ decision }),
+    }
+  );
+
+export const adminManageScheduledUpgrade = (
+  tenantId: string,
+  scheduledId: string,
+  payload: {
+    action: 'activate_now' | 'cancel' | 'reschedule';
+    scheduledStartDate?: string;
+    scheduledExpiryDate?: string;
+  }
+) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}/scheduled/${encodeURIComponent(scheduledId)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
+
+export const adminRechargeFeatureAddon = (
+  tenantId: string,
+  payload: {
+    requestId?: string;
+    featureKey: string;
+    billingCycle: 'monthly' | 'yearly' | 'custom';
+    startDate?: string | null;
+    expiryDate?: string | null;
+    paymentStatus: 'paid' | 'pending' | 'failed' | 'trial' | 'waived' | 'expired';
+    amountMinor?: number;
+    paymentRef?: string | null;
+    notes?: string | null;
+  }
+) =>
+  api<{ success: boolean; subscription: CustomerSubscription }>(
+    `/api/admin/subscriptions/${encodeURIComponent(tenantId)}/addons/recharge`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }
   );
 

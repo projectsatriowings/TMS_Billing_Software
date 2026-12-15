@@ -10,6 +10,10 @@ import { bad, forbidden, HttpError, notFound, rateLimit, type Router } from '../
 import { newId, verifyWebhookSignature } from '../security.ts';
 import { isNeonProvisioningConfigured } from '../services/neonService.ts';
 import {
+  createRazorpayGatewayOrder,
+  fetchRazorpayOrderPayments,
+} from '../services/platformRazorpayService.ts';
+import {
   ensureDefaultPlans,
   ensureTenantSubscriptionRow,
   getTenantSubscription,
@@ -55,71 +59,6 @@ function parseJsonObj(val: unknown): Record<string, any> {
     }
   }
   return typeof val === 'object' ? (val as Record<string, any>) : {};
-}
-
-function getRazorpayBasicAuthHeader(): string {
-  if (!env.platformRazorpayKeyId || !env.platformRazorpayKeySecret) {
-    throw new HttpError(
-      503,
-      'PAYMENT_GATEWAY_NOT_CONFIGURED',
-      'Platform Razorpay credentials are not configured on the server.'
-    );
-  }
-  const token = Buffer.from(`${env.platformRazorpayKeyId}:${env.platformRazorpayKeySecret}`, 'utf8').toString('base64');
-  return `Basic ${token}`;
-}
-
-async function createRazorpayGatewayOrder(params: {
-  amountMinor: number;
-  currency: string;
-  receipt: string;
-  notes: Record<string, string>;
-}): Promise<{ id: string; status: string; amount: number; currency: string }> {
-  const authHeader = getRazorpayBasicAuthHeader();
-  const resp = await fetch('https://api.razorpay.com/v1/orders', {
-    method: 'POST',
-    headers: {
-      Authorization: authHeader,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      amount: params.amountMinor,
-      currency: params.currency,
-      receipt: params.receipt,
-      notes: params.notes,
-    }),
-    signal: AbortSignal.timeout(15_000),
-  });
-
-  const data: any = await resp.json().catch(() => ({}));
-  if (!resp.ok || !data?.id) {
-    const errDesc = data?.error?.description || 'Failed to create payment order with Razorpay.';
-    throw new HttpError(502, 'RAZORPAY_ORDER_FAILED', errDesc);
-  }
-  return {
-    id: String(data.id),
-    status: String(data.status || 'created'),
-    amount: Number(data.amount ?? params.amountMinor),
-    currency: String(data.currency || params.currency),
-  };
-}
-
-async function fetchRazorpayOrderPayments(gatewayOrderId: string): Promise<Array<{
-  id: string;
-  status: string;
-  amount: number;
-  error_description?: string;
-  error_reason?: string;
-}>> {
-  const authHeader = getRazorpayBasicAuthHeader();
-  const resp = await fetch(`https://api.razorpay.com/v1/orders/${encodeURIComponent(gatewayOrderId)}/payments`, {
-    method: 'GET',
-    headers: { Authorization: authHeader },
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!resp.ok) return [];
-  const data: any = await resp.json().catch(() => ({}));
-  return Array.isArray(data?.items) ? data.items : [];
 }
 
 async function resolveAuthoritativeOrderPricing(
@@ -351,16 +290,80 @@ export async function markTenantPaymentVerifiedAndProvision(
       const featureDef = PLAN_FEATURES.find((f) => f.key === featureKey);
       const featureLabel = String(meta.featureLabel || featureDef?.label || featureKey);
 
-      const existingOverrides = parseJsonObj(sub.moduleOverrides ?? sub.module_overrides);
-      const nextOverrides = { ...existingOverrides, [featureKey]: true };
+      const now = new Date();
+      const durationDays = billingCycle === 'yearly' ? 365 : 30;
+      const startIso = now.toISOString();
+      const expiryIso = new Date(now.getTime() + durationDays * 86_400_000).toISOString();
 
-      await q.exec(
-        `UPDATE customer_subscriptions
-         SET module_overrides = ?::jsonb,
+      // Do NOT store paid time-limited add-ons in module_overrides: remove [featureKey] so expiry_date governs access
+      const existingOverrides = parseJsonObj(sub.moduleOverrides ?? sub.module_overrides);
+      if (featureKey in existingOverrides) {
+        const nextOverrides = { ...existingOverrides };
+        delete nextOverrides[featureKey];
+        await q.exec(
+          `UPDATE customer_subscriptions
+           SET module_overrides = ?::jsonb,
+               updated_at = now()
+           WHERE tenant_id = ?`,
+          [j(nextOverrides), tenantId]
+        );
+      }
+
+      const updatedAddonReq = await q.one<{ id: string }>(
+        `UPDATE subscription_addon_requests
+         SET status = 'approved',
+             payment_status = 'paid',
+             payment_ref = ?,
+             razorpay_order_id = COALESCE(?, razorpay_order_id),
+             razorpay_payment_id = ?,
+             start_date = COALESCE(start_date, ?::timestamptz),
+             expiry_date = COALESCE(expiry_date, ?::timestamptz),
+             performed_by = ?,
+             performed_by_name = ?,
              updated_at = now()
-         WHERE tenant_id = ?`,
-        [j(nextOverrides), tenantId]
-      );
+         WHERE payment_order_id = ? AND tenant_id = ?
+         RETURNING id`,
+        [
+          params.gatewayPaymentId,
+          gatewayOrderId || null,
+          params.gatewayPaymentId,
+          startIso,
+          expiryIso,
+          params.actorId ?? null,
+          params.actorName ?? 'Razorpay',
+          order.id,
+          tenantId,
+        ]
+      ).catch(() => undefined);
+
+      if (!updatedAddonReq) {
+        await q.exec(
+          `INSERT INTO subscription_addon_requests
+            (id, tenant_id, subscription_id, feature_key, feature_label, billing_cycle, amount_minor,
+             status, payment_status, payment_ref, payment_order_id, razorpay_order_id, razorpay_payment_id,
+             start_date, expiry_date, performed_by, performed_by_name, notes, metadata)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'approved', 'paid', ?, ?, ?, ?, ?::timestamptz, ?::timestamptz, ?, ?, ?, ?::jsonb)`,
+          [
+            newId('adr'),
+            tenantId,
+            sub.id,
+            featureKey,
+            featureLabel,
+            billingCycle === 'yearly' ? 'yearly' : 'monthly',
+            amountMinor,
+            params.gatewayPaymentId,
+            order.id,
+            gatewayOrderId || null,
+            params.gatewayPaymentId,
+            startIso,
+            expiryIso,
+            params.actorId ?? null,
+            params.actorName ?? 'Razorpay',
+            `Add-on unlocked via Razorpay (${featureLabel})`,
+            j({ featureKey, featureLabel, orderId: order.id, gatewayOrderId, gatewayPaymentId: params.gatewayPaymentId }),
+          ]
+        );
+      }
 
       await q.exec(
         `UPDATE addon_requests
@@ -386,7 +389,7 @@ export async function markTenantPaymentVerifiedAndProvision(
           (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
            previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
            start_date, expiry_date, performed_by, performed_by_name, notes, metadata)
-         VALUES (?, ?, ?, ?, 'addon_purchased', ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?, ?, ?, ?, ?::jsonb)`,
+         VALUES (?, ?, ?, ?, 'addon_purchased', ?, ?, ?, ?, ?, ?, 'paid', ?, ?::timestamptz, ?::timestamptz, ?, ?, ?, ?::jsonb)`,
         [
           newId('sh'),
           sub.id,
@@ -399,8 +402,8 @@ export async function markTenantPaymentVerifiedAndProvision(
           billingCycle,
           amountMinor,
           params.gatewayPaymentId,
-          sub.startDate ?? sub.start_date,
-          sub.expiryDate ?? sub.expiry_date,
+          startIso,
+          expiryIso,
           params.actorId ?? null,
           params.actorName ?? 'Razorpay',
           `Add-on unlocked via Razorpay (${featureLabel})`,
@@ -415,7 +418,7 @@ export async function markTenantPaymentVerifiedAndProvision(
         ]
       );
 
-      return { alreadyProcessed: false, tenantId, order };
+      return { alreadyProcessed: false, deduplicated: false, tenantId, order };
     }
 
     // Plan subscription payment (registration, trial conversion, renewal, upgrade, reactivation)
@@ -452,6 +455,97 @@ export async function markTenantPaymentVerifiedAndProvision(
       !Number.isNaN(prevExpiry.getTime()) &&
       prevExpiry.getTime() > now.getTime();
 
+    if (!isSamePlan && isCurrentlyActivePaid && prevExpiry) {
+      // Plan Upgrade while active subscription exists: preserve existing active plan & schedule upgrade
+      const lastScheduled = await q.one<any>(
+        `SELECT scheduled_expiry_date FROM scheduled_subscriptions
+         WHERE tenant_id = ? AND status = 'scheduled'
+         ORDER BY scheduled_expiry_date DESC
+         LIMIT 1 FOR UPDATE`,
+        [tenantId]
+      );
+
+      const anchorExpiryRaw = lastScheduled?.scheduledExpiryDate ?? lastScheduled?.scheduled_expiry_date;
+      const anchorExpiry = anchorExpiryRaw ? new Date(anchorExpiryRaw) : prevExpiry;
+      const validAnchor = Number.isNaN(anchorExpiry.getTime()) ? prevExpiry : anchorExpiry;
+
+      const scheduledStart = new Date(validAnchor.getTime() + 86_400_000);
+      const scheduledExpiry = new Date(scheduledStart.getTime() + durationDays * 86_400_000);
+      const schedId = newId('ss');
+
+      await q.exec(
+        `INSERT INTO scheduled_subscriptions
+          (id, tenant_id, subscription_id, plan_id, plan_code, plan_name, pro_store_option,
+           billing_cycle, duration_days, amount_minor, payment_status, payment_ref, order_id,
+           purchase_date, scheduled_start_date, scheduled_expiry_date, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, ?::timestamptz, ?::timestamptz, ?::timestamptz, 'scheduled')`,
+        [
+          schedId,
+          tenantId,
+          sub.id,
+          plan.id,
+          String(plan.code).toUpperCase(),
+          plan.name,
+          proStoreOption,
+          billingCycle,
+          durationDays,
+          amountMinor,
+          params.gatewayPaymentId,
+          order.id,
+          now.toISOString(),
+          scheduledStart.toISOString(),
+          scheduledExpiry.toISOString(),
+        ]
+      );
+
+      await q.exec(
+        `UPDATE platform_payment_orders
+         SET status = 'paid',
+             gateway_payment_id = ?,
+             payment_ref = ?,
+             failure_reason = NULL,
+             verified_at = now(),
+             updated_at = now()
+         WHERE id = ?`,
+        [params.gatewayPaymentId, params.gatewayPaymentId, order.id]
+      );
+
+      await q.exec(
+        `INSERT INTO subscription_history
+          (id, subscription_id, tenant_id, customer_user_id, action, previous_plan_id, new_plan_id,
+           previous_status, new_status, billing_cycle, amount_minor, payment_status, payment_ref,
+           start_date, expiry_date, performed_by, performed_by_name, notes, metadata)
+         VALUES (?, ?, ?, ?, 'upgrade_scheduled', ?, ?, ?, 'scheduled', ?, ?, 'paid', ?, ?::timestamptz, ?::timestamptz, ?, ?, ?, ?::jsonb)`,
+        [
+          newId('sh'),
+          sub.id,
+          tenantId,
+          sub.customerUserId ?? sub.customer_user_id ?? null,
+          prevPlanId,
+          plan.id,
+          sub.status,
+          billingCycle,
+          amountMinor,
+          params.gatewayPaymentId,
+          scheduledStart.toISOString(),
+          scheduledExpiry.toISOString(),
+          params.actorId ?? null,
+          params.actorName ?? 'Razorpay',
+          `Upgrade to ${String(plan.code).toUpperCase()} scheduled to activate after current plan expires`,
+          j({
+            scheduledSubscriptionId: schedId,
+            orderId: order.id,
+            gatewayOrderId,
+            gatewayPaymentId: params.gatewayPaymentId,
+            source: params.source,
+            proStoreOption,
+          }),
+        ]
+      );
+
+      return { alreadyProcessed: false, deduplicated: false, tenantId, order };
+    }
+
     let startDate: Date;
     let expiryDate: Date;
     let historyAction: string;
@@ -460,6 +554,25 @@ export async function markTenantPaymentVerifiedAndProvision(
       startDate = new Date(sub.startDate ?? sub.start_date ?? now.toISOString());
       expiryDate = new Date(prevExpiry.getTime() + durationDays * 86_400_000);
       historyAction = 'renewed';
+
+      // Shift any queued scheduled upgrades forward so no days are lost and no periods overlap
+      const shiftMs = durationDays * 86_400_000;
+      const queuedUpgrades = await q.query<any>(
+        `SELECT id, scheduled_start_date, scheduled_expiry_date FROM scheduled_subscriptions
+         WHERE tenant_id = ? AND status = 'scheduled'
+         ORDER BY scheduled_start_date ASC FOR UPDATE`,
+        [tenantId]
+      ).catch(() => [] as any[]);
+      for (const qu of queuedUpgrades) {
+        const qs = new Date(new Date(qu.scheduledStartDate ?? qu.scheduled_start_date).getTime() + shiftMs);
+        const qe = new Date(new Date(qu.scheduledExpiryDate ?? qu.scheduled_expiry_date).getTime() + shiftMs);
+        await q.exec(
+          `UPDATE scheduled_subscriptions
+           SET scheduled_start_date = ?::timestamptz, scheduled_expiry_date = ?::timestamptz, updated_at = now()
+           WHERE id = ?`,
+          [qs.toISOString(), qe.toISOString(), qu.id]
+        );
+      }
     } else {
       startDate = now;
       expiryDate = new Date(now.getTime() + durationDays * 86_400_000);
@@ -607,6 +720,7 @@ export function registerTenantBilling(r: Router) {
     rateLimit(`rzp-order:${tenantId}`, 30, 15 * 60_000);
 
     const body = ctx.body ?? {};
+
     const pricing = await resolveAuthoritativeOrderPricing(ctx.masterDb, tenantId, {
       planCode: body.planCode,
       billingCycle: body.billingCycle,
@@ -660,6 +774,24 @@ export function registerTenantBilling(r: Router) {
     );
 
     if (pricing.purchaseType === 'addon' && pricing.featureKey) {
+      await ctx.masterDb.exec(
+        `INSERT INTO subscription_addon_requests
+          (id, tenant_id, subscription_id, feature_key, feature_label, billing_cycle, amount_minor,
+           status, payment_status, payment_order_id, razorpay_order_id, metadata)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', 'pending', ?, ?, ?::jsonb)`,
+        [
+          newId('adr'),
+          tenantId,
+          sub?.id ?? null,
+          pricing.featureKey,
+          pricing.featureLabel ?? pricing.featureKey,
+          pricing.billingCycle,
+          pricing.amountMinor,
+          internalOrderId,
+          gwOrder.id,
+          j(metadata),
+        ]
+      );
       await ctx.masterDb.exec(
         `INSERT INTO addon_requests (id, tenant_id, feature_key, billing_cycle, amount_minor, status, payment_order_id)
          VALUES (?, ?, ?, ?, ?, 'pending', ?)`,

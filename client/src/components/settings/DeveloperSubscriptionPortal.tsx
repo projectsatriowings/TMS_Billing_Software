@@ -3,6 +3,7 @@ import {
   adminFetchSubscriptions,
   adminFetchCustomerSubscription,
   adminUpdateCustomerSubscription,
+  adminManageScheduledUpgrade,
   adminFetchPlans,
   adminCreatePlan,
   adminUpdatePlan,
@@ -39,6 +40,7 @@ import {
   X,
   AlertTriangle,
   Crown,
+  Calendar,
 } from 'lucide-react';
 
 export type DeveloperPortalSection =
@@ -168,6 +170,58 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
   const [mPaymentRef, setMPaymentRef] = useState('');
   const [mNotes, setMNotes] = useState('');
   const [savingManage, setSavingManage] = useState(false);
+
+  // Scheduled Plans Modal
+  const [scheduledModalCustomer, setScheduledModalCustomer] = useState<CustomerSubscription | null>(null);
+  const [schedEdits, setSchedEdits] = useState<Record<string, { start: string; expiry: string }>>({});
+  const [savingSchedId, setSavingSchedId] = useState<string | null>(null);
+  const [schedError, setSchedError] = useState<string | null>(null);
+
+  const openScheduledModal = (sub: CustomerSubscription) => {
+    const initial: Record<string, { start: string; expiry: string }> = {};
+    for (const su of sub.scheduledUpgrades || []) {
+      initial[su.id] = {
+        start: toLocalDateInput(su.scheduledStartDate),
+        expiry: toLocalDateInput(su.scheduledExpiryDate),
+      };
+    }
+    setSchedEdits(initial);
+    setSchedError(null);
+    setScheduledModalCustomer(sub);
+  };
+
+  const handleScheduledAction = async (
+    sub: CustomerSubscription,
+    scheduledId: string,
+    action: 'reschedule' | 'activate_now' | 'cancel'
+  ) => {
+    setSavingSchedId(scheduledId);
+    setSchedError(null);
+    try {
+      const edit = schedEdits[scheduledId];
+      await adminManageScheduledUpgrade(sub.tenantId, scheduledId, {
+        action,
+        ...(action === 'reschedule' && edit
+          ? { scheduledStartDate: edit.start, scheduledExpiryDate: edit.expiry }
+          : {}),
+      });
+      await loadData();
+      const refreshed = await adminFetchCustomerSubscription(sub.tenantId);
+      if (refreshed?.subscription) {
+        if ((refreshed.subscription.scheduledUpgrades?.length ?? 0) === 0) {
+          setScheduledModalCustomer(null);
+        } else {
+          openScheduledModal(refreshed.subscription);
+        }
+      } else {
+        setScheduledModalCustomer(null);
+      }
+    } catch (err: any) {
+      setSchedError(err?.message || 'Failed to update scheduled plan');
+    } finally {
+      setSavingSchedId(null);
+    }
+  };
 
   // Configure Plan Modal
   const [planModalOpen, setPlanModalOpen] = useState(false);
@@ -638,7 +692,7 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
               { label: 'Trial Customers', value: kpis.trial, color: '#1d4ed8', bg: '#eff6ff' },
               { label: 'New / Pending Setup', value: kpis.newCust, color: '#b45309', bg: '#fffbeb' },
               { label: 'Pending Payments', value: kpis.pendingPayments, color: '#b91c1c', bg: '#fef2f2' },
-              { label: 'Pending Upgrades', value: kpis.upgradeReqs, color: '#6d28d9', bg: '#f5f3ff' },
+              { label: 'Pending Upgrades', value: kpis.upgradeReqs, color: '#49364A', bg: '#F3EDF3' },
             ].map((k) => (
               <div
                 key={k.label}
@@ -745,11 +799,31 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
                             {sub.planCode === 'PRO' && sub.proStoreOption ? ` (${sub.proStoreOption} Stores)` : ''}
                           </span>
                           {sub.requestedPlanCode && (
-                            <span className="badge" style={{ background: '#f5f3ff', color: '#6d28d9', border: '1px solid #ddd6fe', fontSize: '0.7rem' }}>
+                            <span className="badge" style={{ background: '#F3EDF3', color: '#49364A', border: '1px solid #D5C3D6', fontSize: '0.7rem' }}>
                               Upgrade Req: {sub.requestedPlanCode}
                               {sub.requestedProStoreOption ? ` (${sub.requestedProStoreOption})` : ''}
                             </span>
                           )}
+                          {(sub.scheduledUpgrades?.length ?? 0) > 0 && sub.scheduledUpgrades!.map((su) => (
+                            <div key={su.id} style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                              <span
+                                className="badge"
+                                style={{ background: '#F3EDF3', color: '#49364A', border: '1px solid #D5C3D6', fontSize: '0.7rem' }}
+                                title={`Activates ${fmtDate(su.scheduledStartDate)} → ${fmtDate(su.scheduledExpiryDate)}`}
+                              >
+                                Scheduled: {su.planCode} ({fmtDate(su.scheduledStartDate)})
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '2px 6px', fontSize: '0.68rem', lineHeight: 1.2, borderColor: '#D5C3D6', color: '#49364A', background: '#F3EDF3' }}
+                                onClick={() => openScheduledModal(sub)}
+                                title="Manage Scheduled Plan"
+                              >
+                                Manage
+                              </button>
+                            </div>
+                          ))}
                           {(sub.pendingAddonRequests?.length ?? 0) > 0 && (
                             <span className="badge" style={{ background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', fontSize: '0.7rem' }}>
                               Add-on Req: {sub.pendingAddonRequests!.map((a) => `${a.featureLabel} (${fmtRupees(a.amountMinor)})`).join(', ')}
@@ -812,6 +886,17 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
                           >
                             <Clock size={13} /> Trial
                           </button>
+                          {(sub.scheduledUpgrades?.length ?? 0) > 0 && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary"
+                              style={{ padding: '4px 8px', fontSize: '0.75rem', borderColor: '#D5C3D6', color: '#49364A', background: '#F3EDF3' }}
+                              onClick={() => openScheduledModal(sub)}
+                              title="Manage Scheduled Plans"
+                            >
+                              <Calendar size={13} /> Scheduled ({sub.scheduledUpgrades!.length})
+                            </button>
+                          )}
                           <button
                             type="button"
                             className="btn btn-secondary"
@@ -856,7 +941,7 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: 800, fontSize: '1.05rem', color: '#0f172a' }}>
-                      <Crown size={17} color="#6366f1" />
+                      <Crown size={17} color="#49364A" />
                       {p.name} ({p.code})
                     </span>
                     <span className="badge" style={statusBadgeStyle(p.active ? 'active' : 'suspended')}>
@@ -1366,6 +1451,95 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
                 <textarea className="form-input" rows={2} style={{ width: '100%' }} value={mNotes} onChange={(e) => setMNotes(e.target.value)} placeholder="Internal verification notes..." />
               </div>
 
+              {(manageTarget.scheduledUpgrades?.length ?? 0) > 0 && (
+                <div
+                  style={{
+                    border: '1px solid #D5C3D6',
+                    background: '#F3EDF3',
+                    borderRadius: '10px',
+                    padding: '0.75rem 0.9rem',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.55rem',
+                  }}
+                >
+                  <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#49364A' }}>
+                    Scheduled Upgrades ({manageTarget.scheduledUpgrades!.length})
+                  </div>
+                  {manageTarget.scheduledUpgrades!.map((su) => (
+                    <div
+                      key={su.id}
+                      style={{
+                        background: '#ffffff',
+                        border: '1px solid #D5C3D6',
+                        borderRadius: '8px',
+                        padding: '0.55rem 0.7rem',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '0.5rem',
+                        fontSize: '0.76rem',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 800, color: '#0f172a' }}>
+                          {su.planName || su.planCode} ({su.billingCycle.toUpperCase()}) • {fmtRupees(su.amountMinor)}
+                        </div>
+                        <div style={{ color: '#475569' }}>
+                          {fmtDate(su.scheduledStartDate)} → {fmtDate(su.scheduledExpiryDate)}
+                          {su.paymentRef ? ` • Ref: ${su.paymentRef}` : ''}
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', gap: '0.4rem' }}>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: '4px 9px', fontSize: '0.72rem' }}
+                          disabled={savingManage}
+                          onClick={async () => {
+                            setSavingManage(true);
+                            try {
+                              const res = await adminManageScheduledUpgrade(manageTarget.tenantId, su.id, { action: 'activate_now' });
+                              setManageTarget(res.subscription);
+                              setSubscriptions((prev) => prev.map((s) => (s.tenantId === manageTarget.tenantId ? res.subscription : s)));
+                              showToast(`Activated scheduled ${su.planCode} upgrade immediately.`, 'success');
+                            } catch (err: any) {
+                              showToast(err?.message || 'Failed to activate scheduled upgrade', 'error');
+                            } finally {
+                              setSavingManage(false);
+                            }
+                          }}
+                        >
+                          Activate Now
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '4px 9px', fontSize: '0.72rem', color: '#b91c1c' }}
+                          disabled={savingManage}
+                          onClick={async () => {
+                            setSavingManage(true);
+                            try {
+                              const res = await adminManageScheduledUpgrade(manageTarget.tenantId, su.id, { action: 'cancel' });
+                              setManageTarget(res.subscription);
+                              setSubscriptions((prev) => prev.map((s) => (s.tenantId === manageTarget.tenantId ? res.subscription : s)));
+                              showToast(`Cancelled scheduled ${su.planCode} upgrade.`, 'info');
+                            } catch (err: any) {
+                              showToast(err?.message || 'Failed to cancel scheduled upgrade', 'error');
+                            } finally {
+                              setSavingManage(false);
+                            }
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
               <div
                 style={{
                   background: mPaymentStatus === 'paid' ? '#ecfdf5' : '#fffbeb',
@@ -1395,6 +1569,183 @@ export const DeveloperSubscriptionPortal: React.FC<Props> = ({ activeSection, sh
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* MANAGE SCHEDULED PLANS MODAL */}
+      {scheduledModalCustomer && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              background: '#fff',
+              borderRadius: '14px',
+              width: '100%',
+              maxWidth: '640px',
+              maxHeight: '90vh',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+              boxShadow: '0 20px 45px rgba(15, 23, 42, 0.25)',
+            }}
+          >
+            <div style={{ padding: '1rem 1.35rem', borderBottom: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#0f172a' }}>
+                  Manage Scheduled Plans · {scheduledModalCustomer.shopName || scheduledModalCustomer.tenantId}
+                </h3>
+                <div style={{ fontSize: '0.78rem', color: '#64748b', marginTop: '2px' }}>
+                  Current Plan: <strong>{scheduledModalCustomer.planCode}</strong> · Expiry: <strong>{fmtDate(scheduledModalCustomer.expiryDate)}</strong>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: '4px 8px' }}
+                onClick={() => setScheduledModalCustomer(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div style={{ padding: '1.15rem 1.35rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+              {schedError && (
+                <div style={{ padding: '0.65rem 0.85rem', borderRadius: '8px', background: '#fef2f2', border: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.82rem' }}>
+                  {schedError}
+                </div>
+              )}
+
+              {(scheduledModalCustomer.scheduledUpgrades?.length ?? 0) === 0 ? (
+                <div style={{ textAlign: 'center', color: '#64748b', padding: '1.5rem 0' }}>
+                  No scheduled plans found for this customer.
+                </div>
+              ) : (
+                scheduledModalCustomer.scheduledUpgrades!.map((su) => {
+                  const edit = schedEdits[su.id] || {
+                    start: toLocalDateInput(su.scheduledStartDate),
+                    expiry: toLocalDateInput(su.scheduledExpiryDate),
+                  };
+                  const busy = savingSchedId === su.id;
+                  return (
+                    <div
+                      key={su.id}
+                      style={{
+                        border: '1px solid #D5C3D6',
+                        borderRadius: '10px',
+                        padding: '0.95rem 1rem',
+                        background: '#f8fafc',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.75rem',
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                          <span className="badge" style={{ background: '#F3EDF3', color: '#49364A', border: '1px solid #D5C3D6' }}>
+                            {su.planCode}
+                          </span>
+                          <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#0f172a', textTransform: 'uppercase' }}>
+                            {su.billingCycle}
+                          </span>
+                          <span style={{ fontSize: '0.82rem', color: '#475569' }}>
+                            · ₹{Math.round((su.amountMinor || 0) / 100).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        {su.paymentRef && (
+                          <span style={{ fontSize: '0.74rem', color: '#64748b', fontFamily: 'monospace' }}>
+                            Ref: {su.paymentRef}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>
+                            Scheduled Start Date
+                          </label>
+                          <input
+                            type="date"
+                            className="input"
+                            value={edit.start}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setSchedEdits((prev) => ({
+                                ...prev,
+                                [su.id]: { ...edit, start: e.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>
+                            Scheduled Expiry Date
+                          </label>
+                          <input
+                            type="date"
+                            className="input"
+                            value={edit.expiry}
+                            disabled={busy}
+                            onChange={(e) =>
+                              setSchedEdits((prev) => ({
+                                ...prev,
+                                [su.id]: { ...edit, expiry: e.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '5px 10px', fontSize: '0.78rem' }}
+                          disabled={busy || !edit.start || !edit.expiry}
+                          onClick={() => handleScheduledAction(scheduledModalCustomer, su.id, 'reschedule')}
+                        >
+                          {busy ? 'Saving...' : 'Save Dates'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          style={{ padding: '5px 10px', fontSize: '0.78rem' }}
+                          disabled={busy}
+                          onClick={() => handleScheduledAction(scheduledModalCustomer, su.id, 'activate_now')}
+                        >
+                          Activate Now
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '5px 10px', fontSize: '0.78rem', color: '#b91c1c', borderColor: '#fecaca', background: '#fef2f2' }}
+                          disabled={busy}
+                          onClick={() => handleScheduledAction(scheduledModalCustomer, su.id, 'cancel')}
+                        >
+                          Cancel Plan
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div style={{ padding: '0.85rem 1.35rem', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'flex-end', background: '#f8fafc' }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setScheduledModalCustomer(null)}>
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

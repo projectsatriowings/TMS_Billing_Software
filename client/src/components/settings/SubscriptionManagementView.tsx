@@ -13,6 +13,12 @@ import { PLAN_FEATURES, DEFAULT_FEATURE_ADDON_PRICES_MINOR, formatTrialCountdown
 import { RazorpayCheckout } from '../payment/RazorpayCheckout';
 import { Crown, RefreshCw, CheckCircle2, Lock, Clock, AlertTriangle, ArrowUpRight, Layers, ShieldCheck, RotateCcw } from 'lucide-react';
 
+const PLAN_TIER_RANK: Record<string, number> = {
+  STANDARD: 1,
+  PRO: 2,
+  PREMIUM: 3,
+};
+
 interface Props {
   showToast: (msg: string, type?: 'success' | 'error' | 'warning' | 'info') => void;
   usageStats?: {
@@ -50,6 +56,7 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
   const [reqPlanCode, setReqPlanCode] = useState('STANDARD');
   const [reqProStores, setReqProStores] = useState<3 | 5>(3);
   const [reqCycle, setReqCycle] = useState<'monthly' | 'yearly'>('monthly');
+  const [planViewCycle, setPlanViewCycle] = useState<'monthly' | 'yearly'>('monthly');
   const [reqPaymentRef, setReqPaymentRef] = useState('');
   const [reqNotes, setReqNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -75,10 +82,10 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
   }, [showRenewModal]);
 
   const openRenewModal = useCallback(
-    (planCode?: string) => {
+    (planCode?: string, cycleOverride?: 'monthly' | 'yearly') => {
       setReqPlanCode(planCode || subscription?.planCode || 'STANDARD');
       setReqProStores(subscription?.proStoreOption === 5 ? 5 : 3);
-      setReqCycle(subscription?.billingCycle === 'yearly' ? 'yearly' : 'monthly');
+      setReqCycle(cycleOverride || (subscription?.billingCycle === 'yearly' ? 'yearly' : 'monthly'));
       setShowRenewModal(true);
     },
     [subscription]
@@ -300,6 +307,40 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
           </div>
         )}
 
+        {subscription?.scheduledUpgrades && subscription.scheduledUpgrades.length > 0 && (
+          <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+            {subscription.scheduledUpgrades.map((su) => (
+              <div
+                key={su.id}
+                style={{
+                  padding: '0.75rem 1rem',
+                  borderRadius: '10px',
+                  background: '#eef2ff',
+                  border: '1px solid #c7d2fe',
+                  color: '#3730a3',
+                  fontSize: '0.83rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem',
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Clock size={16} />
+                  <span>
+                    <strong>Scheduled Upgrade: {su.planName || su.planCode}</strong> ({su.billingCycle.toUpperCase()}) — Activates automatically on{' '}
+                    <strong>{fmtDate(su.scheduledStartDate)}</strong> until <strong>{fmtDate(su.scheduledExpiryDate)}</strong>.
+                  </span>
+                </div>
+                <span style={{ fontSize: '0.72rem', fontWeight: 700, padding: '2px 8px', borderRadius: '999px', background: '#ffffff', border: '1px solid #c7d2fe' }}>
+                  SCHEDULED
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+
         {subscription?.requestedPlanCode && (
           <div style={{ marginTop: '1rem', padding: '0.75rem 1rem', borderRadius: '10px', background: '#f5f3ff', border: '1px solid #ddd6fe', color: '#5b21b6', fontSize: '0.83rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Clock size={16} />
@@ -367,7 +408,9 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
               {subscription.isExpired
                 ? subscription.paymentStatus === 'trial'
                   ? `Trial Ended — Your free trial ended on ${fmtDate(subscription.expiryDate)}. Access is paused (not paid). Please upgrade or renew a plan below to continue.`
-                  : 'Your subscription period has expired. Please renew to unlock all features.'
+                  : subscription.scheduledUpgrades && subscription.scheduledUpgrades.length > 0
+                    ? `Your previous subscription period ended on ${fmtDate(subscription.expiryDate)}. Your scheduled ${subscription.scheduledUpgrades[0].planName || subscription.scheduledUpgrades[0].planCode} upgrade will activate automatically on ${fmtDate(subscription.scheduledUpgrades[0].scheduledStartDate)}.`
+                    : 'Your subscription period has expired. Please renew to unlock all features.'
                 : 'Your subscription is awaiting payment verification by the platform administrator.'}
             </span>
           </div>
@@ -543,13 +586,47 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
       {/* Available Plans Comparison */}
       {plans.length > 0 && (
         <div className="card" style={{ padding: '1.25rem 1.5rem', borderRadius: '16px', background: '#ffffff', border: '1px solid #e2e8f0' }}>
-          <h4 style={{ margin: '0 0 0.85rem', fontSize: '0.96rem', fontWeight: 700 }}>Available Plans</h4>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.85rem' }}>
+            <h4 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 700 }}>Available Plans</h4>
+            <div style={{ display: 'inline-flex', border: '1px solid #e2e8f0', borderRadius: '8px', overflow: 'hidden', background: '#f8fafc' }}>
+              {(['monthly', 'yearly'] as const).map((c) => (
+                <button
+                  key={c}
+                  type="button"
+                  onClick={() => setPlanViewCycle(c)}
+                  style={{
+                    padding: '0.32rem 0.7rem',
+                    border: 'none',
+                    background: planViewCycle === c ? '#49364A' : 'transparent',
+                    color: planViewCycle === c ? '#ffffff' : '#475569',
+                    fontSize: '0.75rem',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {c === 'monthly' ? 'Monthly' : 'Yearly'}
+                </button>
+              ))}
+            </div>
+          </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.9rem' }}>
             {plans.map((p) => {
-              const isCurrent = subscription?.planCode === p.code;
+              const currentCode = String(subscription?.planCode || '').toUpperCase();
+              const targetCode = String(p.code || '').toUpperCase();
+              const isCurrent = currentCode === targetCode;
+              const currentRank = PLAN_TIER_RANK[currentCode] ?? 0;
+              const targetRank = PLAN_TIER_RANK[targetCode] ?? 0;
               const pLimits = p.features?.limits;
               const pModules = p.features?.modules || {};
               const unlockedCount = Object.values(pModules).filter(Boolean).length;
+              const cycleMinor = planViewCycle === 'yearly' ? p.yearlyPriceMinor : p.monthlyPriceMinor;
+
+              const ctaLabel = isCurrent
+                ? `Renew ${p.name}`
+                : targetRank < currentRank
+                  ? `Downgrade Plan · ${p.name} (${fmtRupees(cycleMinor)})`
+                  : `Upgrade Plan · ${p.name} (${fmtRupees(cycleMinor)})`;
+
               return (
                 <div
                   key={p.id}
@@ -598,9 +675,9 @@ export const SubscriptionManagementView: React.FC<Props> = ({ showToast, usageSt
                     type="button"
                     className={isCurrent ? 'btn btn-secondary' : 'btn btn-primary'}
                     style={{ width: '100%' }}
-                    onClick={() => openRenewModal(p.code)}
+                    onClick={() => openRenewModal(p.code, planViewCycle)}
                   >
-                    {isCurrent ? 'Renew This Plan' : `Upgrade to ${p.name}`}
+                    {ctaLabel}
                   </button>
                 </div>
               );

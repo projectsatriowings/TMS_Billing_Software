@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import type { Invoice, Party, User, Shop } from '../../api.ts';
-import { downloadInvoicePdf, triggerBlobDownload } from '../../api.ts';
+import { downloadInvoicePdf, triggerBlobDownload, withAuthToken } from '../../api.ts';
 import type { Branch } from '../../../../shared/types.ts';
 import { Pagination } from '../common/Pagination.tsx';
 import { BillReceiptPreviewModal } from './BillReceiptPreviewModal.tsx';
@@ -233,11 +233,13 @@ export const RecentBillsBentoView: React.FC<RecentBillsBentoViewProps> = ({
     const isWholesale = inv.invoiceType === 'wholesale' || (inv as any).invoice_type === 'wholesale';
     const isCreditNote = inv.kind === 'credit_note';
 
-    const thermalPrintUrl = isCreditNote
-      ? `/api/credit-notes/${inv.id}/print?paper=thermal80&autoprint=true`
-      : isWholesale
-        ? `/api/invoices/${inv.id}/print?paper=wholesale_a4&autoprint=true`
-        : `/api/invoices/${inv.id}/print?paper=thermal80&autoprint=true`;
+    const thermalPrintUrl = withAuthToken(
+      isCreditNote
+        ? `/api/credit-notes/${inv.id}/print?paper=thermal80&autoprint=true`
+        : isWholesale
+          ? `/api/invoices/${inv.id}/print?paper=wholesale_a4&autoprint=true`
+          : `/api/invoices/${inv.id}/print?paper=thermal80&autoprint=true`
+    );
 
     return (
       <div className={`bento-act-group ${isMobileCard ? 'm-card-actions' : ''}`}>

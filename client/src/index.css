@@ -545,7 +545,8 @@ body {
   border-radius: 10px;
 }
 
-.app-sidebar.icon-only .sidebar-action-row-btn span:last-child {
+.app-sidebar.icon-only .sidebar-action-row-btn > span:not(.action-row-icon),
+.app-sidebar.icon-only .sidebar-action-row-btn > svg.nav-plan-crown {
   display: none !important;
 }
 
@@ -14331,13 +14332,19 @@ body.theme-super-admin .app-sidebar.icon-only .sidebar-action-row-btn.active:hov
 }
 
 .bento-open-shift-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  flex-shrink: 0;
   background: #d97706;
   color: #ffffff;
   border: none;
   border-radius: 8px;
-  padding: 0.4rem 0.85rem;
-  font-size: 0.78rem;
+  padding: 0.5rem 0.95rem;
+  font-size: 0.8rem;
   font-weight: 700;
+  line-height: 1.2;
   cursor: pointer;
   white-space: nowrap;
   box-shadow: 0 2px 5px rgba(217, 119, 6, 0.25);
@@ -30448,8 +30455,8 @@ select.expense-input-control {
     min-height: 40px !important;
   }
 
-  .app-sidebar.mobile-open .sidebar-action-row-btn span:last-child,
-  .app-sidebar.mobile-open.icon-only .sidebar-action-row-btn span:last-child {
+  .app-sidebar.mobile-open .sidebar-action-row-btn > span:not(.action-row-icon),
+  .app-sidebar.mobile-open.icon-only .sidebar-action-row-btn > span:not(.action-row-icon) {
     display: inline-block !important;
     font-size: 0.85rem !important;
   }

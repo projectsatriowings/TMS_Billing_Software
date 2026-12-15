@@ -162,6 +162,52 @@ export interface PendingAddonRequest {
   createdAt: string;
 }
 
+export interface FeatureAddonRequest {
+  id: string;
+  tenantId: string;
+  subscriptionId?: string | null;
+  featureKey: string;
+  featureLabel: string;
+  billingCycle: 'monthly' | 'yearly' | 'custom';
+  amountMinor: number;
+  status: string;
+  paymentStatus: string;
+  paymentRef?: string | null;
+  paymentOrderId?: string | null;
+  razorpayOrderId?: string | null;
+  razorpayPaymentId?: string | null;
+  startDate?: string | null;
+  expiryDate?: string | null;
+  notes?: string | null;
+  performedBy?: string | null;
+  performedByName?: string | null;
+  metadata?: Record<string, any>;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ScheduledSubscription {
+  id: string;
+  tenantId: string;
+  subscriptionId?: string | null;
+  planId: string;
+  planCode: string;
+  planName: string;
+  proStoreOption?: number | null;
+  billingCycle: BillingCycle;
+  durationDays: number;
+  amountMinor: number;
+  paymentStatus: string;
+  paymentRef?: string | null;
+  orderId?: string | null;
+  purchaseDate: string;
+  scheduledStartDate: string;
+  scheduledExpiryDate: string;
+  status: 'scheduled' | 'active' | 'cancelled';
+  activatedAt?: string | null;
+  createdAt: string;
+}
+
 export interface CustomerSubscription {
   id: string;
   tenantId: string;
@@ -188,6 +234,8 @@ export interface CustomerSubscription {
   effectiveLimits: PlanLimits;
   addonPrices?: Record<string, number>;
   pendingAddonRequests?: PendingAddonRequest[];
+  addonRequests?: FeatureAddonRequest[];
+  scheduledUpgrades?: ScheduledSubscription[];
   isExpired: boolean;
   isAccessGranted: boolean;
   remainingDays: number;
