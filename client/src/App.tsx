@@ -9465,8 +9465,10 @@ export function App() {
 
   const handleCategoryFileChange = async (file: File) => {
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith('.csv')) {
-      showCategoryErrorDialog('Please select a valid CSV file (.csv).', 'Invalid File Type');
+    const lowerName = file.name.toLowerCase();
+    const isExcel = lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls');
+    if (!lowerName.endsWith('.csv') && !isExcel) {
+      showCategoryErrorDialog('Please select a CSV or Excel file (.csv, .xlsx, .xls).', 'Invalid File Type');
       return;
     }
     setCatImportFileName(file.name);
@@ -9476,7 +9478,22 @@ export function App() {
 
     const reader = new FileReader();
     reader.onload = async (evt) => {
-      const text = String(evt.target?.result || '');
+      let text = '';
+      if (isExcel) {
+        try {
+          // Excel: read the first sheet and turn it into CSV text for the same import
+          const XLSX = await import('xlsx');
+          const wb = XLSX.read(evt.target?.result as ArrayBuffer, { type: 'array' });
+          const sheet = wb.Sheets[wb.SheetNames[0]];
+          text = sheet ? XLSX.utils.sheet_to_csv(sheet, { blankrows: false }) : '';
+        } catch {
+          showCategoryErrorDialog('Could not read the Excel file. Please check it is a valid .xlsx file.');
+          setCatImportLoading(false);
+          return;
+        }
+      } else {
+        text = String(evt.target?.result || '');
+      }
       setCatImportCsv(text);
       try {
         const preview = await api<any>('/api/categories/import', {
@@ -9499,7 +9516,8 @@ export function App() {
       showCategoryErrorDialog('Failed to read file content.');
       setCatImportLoading(false);
     };
-    reader.readAsText(file);
+    if (isExcel) reader.readAsArrayBuffer(file);
+    else reader.readAsText(file);
   };
 
   const handleCommitCategoryImport = async () => {
@@ -16505,7 +16523,7 @@ export function App() {
                           onClick={() => setShowCatImportView(!showCatImportView)}
                           title="Upload or import bulk category CSV file"
                         >
-                          <UploadCloudIcon size={15} /> {showCatImportView ? 'Close Import Drawer' : 'Import Categories (CSV)'}
+                          <UploadCloudIcon size={15} /> {showCatImportView ? 'Close Import Drawer' : 'Import Categories (CSV / Excel)'}
                         </button>
                       </div>
                     </div>
@@ -16519,7 +16537,7 @@ export function App() {
                               <UploadCloudIcon size={16} />
                             </div>
                             <div>
-                              <div className="cat-import-title">Bulk Category CSV Import</div>
+                              <div className="cat-import-title">Bulk Category Import (CSV / Excel)</div>
                               <div className="cat-import-subtitle">
                                 Supports 1,000+ categories. Subcategories can appear anywhere in the file.
                               </div>
@@ -16537,10 +16555,10 @@ export function App() {
                         <div className="cat-import-controls-row">
                           <label className="cat-file-upload-btn">
                             <FolderIcon size={16} />
-                            <span>{catImportFileName || 'Choose CSV File to Upload...'}</span>
+                            <span>{catImportFileName || 'Choose CSV or Excel File to Upload...'}</span>
                             <input
                               type="file"
-                              accept=".csv"
+                              accept=".csv,.xlsx,.xls"
                               style={{ display: 'none' }}
                               onChange={(e) => {
                                 const file = e.target.files?.[0];

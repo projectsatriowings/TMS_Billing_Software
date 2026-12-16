@@ -91,18 +91,38 @@ export function serializeCsv(rows: string[][]): string {
     .join('\r\n');
 }
 
-/** Standard downloadable sample CSV template for Category import */
-export const CATEGORY_SAMPLE_TEMPLATE_CSV = `Category Name,Parent Category,Description,Status
-Grocery & Staples,,Everyday kitchen essentials and staples,Active
-Rice & Grains,Grocery & Staples,Basmati rice sonamasuri and whole grains,Active
-Pulses & Dal,Grocery & Staples,Toor moong urad and chana dal,Active
-Cooking Oils,Grocery & Staples,Refined sunflower mustard and groundnut oil,Active
-Beverages,,Cold drinks fruit juices tea and coffee,Active
-Soft Drinks,Beverages,Carbonated soda and soft drinks,Active
-Juices,Beverages,Natural and packaged fruit juices,Active
-Tea & Coffee,Beverages,Premium tea leaves instant and filter coffee,Active
-Personal Care,,Soaps shampoos and personal hygiene,Active
-Hair Care,Personal Care,Shampoos conditioners and hair oils,Active
+/**
+ * Downloadable sample template for Category import (textile shop).
+ * Main categories leave "Parent Category" empty; subcategories name their main category.
+ * Category names must be unique, so subcategories that repeat across departments carry the
+ * department in their name (e.g. "Men's Shirts", "Boys Shirts").
+ */
+export const CATEGORY_SAMPLE_TEMPLATE_CSV = `Category Name,Parent Category,Status
+Men's Wear,,Active
+Men's Shirts,Men's Wear,Active
+Men's T-Shirts,Men's Wear,Active
+Men's Trousers & Jeans,Men's Wear,Active
+Men's Ethnic Wear,Men's Wear,Active
+Dhotis & Lungis,Men's Wear,Active
+Women's Wear,,Active
+Sarees,Women's Wear,Active
+Kurtis & Tops,Women's Wear,Active
+Churidar & Salwar Sets,Women's Wear,Active
+Leggings & Bottoms,Women's Wear,Active
+Nightwear,Women's Wear,Active
+Kids Wear,,Active
+Boys Wear,Kids Wear,Active
+Girls Wear,Kids Wear,Active
+Baby Wear,Kids Wear,Active
+Innerwear,,Active
+Men's Innerwear,Innerwear,Active
+Women's Innerwear,Innerwear,Active
+Home Textiles,,Active
+Bedsheets & Pillow Covers,Home Textiles,Active
+Towels,Home Textiles,Active
+Fabrics,,Active
+Shirting & Suiting,Fabrics,Active
+Dress Materials,Fabrics,Active
 `;
 
 export interface CategoryValidationError {

@@ -84,8 +84,10 @@ export function registerCategories(r: Router) {
               if (!parent && !existingNames.has(parentName.toLowerCase())) {
                 const pId = newId('cat');
                 await ctx.db.exec(
-                  'INSERT INTO categories (id, tenant_id, branch_id, name, active) VALUES (?, ?, ?, ?, true) ON CONFLICT (tenant_id, branch_id, lower(name)) DO NOTHING',
-                  [pId, tenantId, scope.branchId, parentName],
+                  `INSERT INTO categories (id, tenant_id, branch_id, name, active)
+                   SELECT ?, ?, ?, ?, true
+                   WHERE NOT EXISTS (SELECT 1 FROM categories WHERE tenant_id = ? AND branch_id IS NOT DISTINCT FROM ? AND lower(name) = lower(?))`,
+                  [pId, tenantId, scope.branchId, parentName, tenantId, scope.branchId, parentName],
                 );
                 existingNames.add(parentName.toLowerCase());
                 parent = await ctx.db.one<{ id: string }>(
@@ -97,8 +99,10 @@ export function registerCategories(r: Router) {
               if (!existingNames.has(leafName.toLowerCase())) {
                 const catId = newId('cat');
                 const res = await ctx.db.exec(
-                  'INSERT INTO categories (id, tenant_id, branch_id, name, parent_id, active) VALUES (?, ?, ?, ?, ?, true) ON CONFLICT (tenant_id, branch_id, lower(name)) DO NOTHING',
-                  [catId, tenantId, scope.branchId, leafName, parent?.id ?? null],
+                  `INSERT INTO categories (id, tenant_id, branch_id, name, parent_id, active)
+                   SELECT ?, ?, ?, ?, ?, true
+                   WHERE NOT EXISTS (SELECT 1 FROM categories WHERE tenant_id = ? AND branch_id IS NOT DISTINCT FROM ? AND lower(name) = lower(?))`,
+                  [catId, tenantId, scope.branchId, leafName, parent?.id ?? null, tenantId, scope.branchId, leafName],
                 );
                 if (res) {
                   existingNames.add(leafName.toLowerCase());
@@ -109,8 +113,10 @@ export function registerCategories(r: Router) {
               if (!existingNames.has(catName.toLowerCase())) {
                 const catId = newId('cat');
                 const res = await ctx.db.exec(
-                  'INSERT INTO categories (id, tenant_id, branch_id, name, active) VALUES (?, ?, ?, ?, true) ON CONFLICT (tenant_id, branch_id, lower(name)) DO NOTHING',
-                  [catId, tenantId, scope.branchId, catName],
+                  `INSERT INTO categories (id, tenant_id, branch_id, name, active)
+                   SELECT ?, ?, ?, ?, true
+                   WHERE NOT EXISTS (SELECT 1 FROM categories WHERE tenant_id = ? AND branch_id IS NOT DISTINCT FROM ? AND lower(name) = lower(?))`,
+                  [catId, tenantId, scope.branchId, catName, tenantId, scope.branchId, catName],
                 );
                 if (res) {
                   existingNames.add(catName.toLowerCase());
