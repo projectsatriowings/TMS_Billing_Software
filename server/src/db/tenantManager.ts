@@ -293,6 +293,54 @@ export async function syncUserToDirectory(
   }
 }
 
+/**
+ * Makes master_user_directory match the tenant's `users` table exactly: every live user gets an
+ * entry (with current email / username / role / active), and entries for users that were deleted
+ * are removed. Login uses this directory to find which database a user lives in, so a user missing
+ * here cannot sign in when the tenant has a dedicated database. Safe to call any number of times.
+ */
+export async function syncTenantDirectory(masterDb: DB, tenantDb: DB, tenantId: string): Promise<void> {
+  if (!tenantId) return;
+  try {
+    const users = await tenantDb.query<any>(
+      `SELECT id, email, username, role, active, status FROM users WHERE tenant_id = ? AND deleted_at IS NULL`,
+      [tenantId]
+    );
+    for (const u of users) {
+      await syncUserToDirectory(masterDb, {
+        tenantId,
+        userId: u.id,
+        email: u.email ?? null,
+        username: u.username ?? null,
+        employeeCode: u.id,
+        role: u.role,
+        active: u.active !== false && u.status !== 'DISABLED',
+      });
+    }
+    const liveIds = users.map((u: any) => String(u.id));
+    await masterDb.exec(
+      `DELETE FROM master_user_directory WHERE tenant_id = ? AND NOT (user_id = ANY(?::text[]))`,
+      [tenantId, liveIds]
+    );
+  } catch (err: any) {
+    console.warn('[MasterUserDirectory] Tenant sync warning:', tenantId, err?.message);
+  }
+}
+
+/** Startup backfill: repairs the directory for every tenant (fixes users created before syncing existed). */
+export async function syncAllTenantDirectories(masterDb: DB): Promise<void> {
+  const tenants = await masterDb.query<any>(`SELECT id FROM tenants`);
+  for (const t of tenants) {
+    if (t.id === DEVELOPER_PLATFORM_TENANT_ID) continue;
+    try {
+      const db = await getTenantDb(t.id, masterDb);
+      await syncTenantDirectory(masterDb, db, t.id);
+    } catch (err: any) {
+      console.warn('[MasterUserDirectory] Skipped tenant during backfill:', t.id, err?.message);
+    }
+  }
+}
+
 export async function removeUserFromDirectory(masterDb: DB, tenantId: string, userId: string): Promise<void> {
   try {
     await masterDb.exec(
@@ -314,14 +362,15 @@ export async function resolveUserTenantFromDirectory(
     let row: any;
     if (isEmail) {
       row = await masterDb.one(
-        `SELECT tenant_id, user_id, role FROM master_user_directory WHERE lower(email) = ? AND active = TRUE LIMIT 1`,
+        `SELECT tenant_id, user_id, role FROM master_user_directory WHERE lower(email) = ? ORDER BY active DESC, updated_at DESC LIMIT 1`,
         [lower]
       );
     } else {
       const uname = lower.startsWith('@') ? lower.slice(1) : lower;
       row = await masterDb.one(
         `SELECT tenant_id, user_id, role FROM master_user_directory
-         WHERE (lower(username) = ? OR upper(employee_code) = ? OR upper(user_id) = ? OR lower(email) = ?) AND active = TRUE
+         WHERE (lower(username) = ? OR upper(employee_code) = ? OR upper(user_id) = ? OR lower(email) = ?)
+         ORDER BY active DESC, updated_at DESC
          LIMIT 1`,
         [uname, upper, upper, `${uname}@billing.local`]
       );

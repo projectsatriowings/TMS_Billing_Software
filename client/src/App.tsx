@@ -16125,8 +16125,6 @@ export function App() {
                             <th className="col-nowrap">Variants</th>
                             <th className="col-nowrap">Total Stock</th>
                             <th className="col-nowrap">SKU / Code</th>
-                            {can(user?.role as any, 'purchases') && <th className="col-nowrap">Cost Price</th>}
-                            <th className="col-nowrap">Selling Price</th>
                             <th className="col-nowrap">Offer %</th>
                             <th className="col-nowrap">Purchase Date</th>
                             <th className="col-nowrap">Status</th>
@@ -16221,23 +16219,6 @@ export function App() {
                                   </span>
                                 </td>
                                 <td className="mono col-nowrap" style={{ color: '#334155', fontWeight: 500 }}>{i.sku || '—'}</td>
-                                {can(user?.role as any, 'purchases') && (
-                                  <td className="mono col-nowrap" style={{ color: '#334155', fontWeight: 600 }}>{i.costMinor ? formatRupees(i.costMinor) : '—'}</td>
-                                )}
-                                <td className="mono col-nowrap" style={{ fontWeight: 700, color: isSuperAdminUser ? '#49364A' : '#6d4aff' }}>
-                                  {i.offerPercentage && i.offerPercentage > 0 ? (
-                                    <div>
-                                      <div style={{ color: '#059669', fontWeight: 800 }}>
-                                        {formatRupees(Math.round(i.priceMinor * (1 - i.offerPercentage / 100)))}
-                                      </div>
-                                      <div style={{ fontSize: '0.7rem', color: '#94a3b8', textDecoration: 'line-through' }}>
-                                        {formatRupees(i.priceMinor)}
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    formatRupees(i.priceMinor)
-                                  )}
-                                </td>
                                 <td className="mono col-nowrap" style={{ fontWeight: 600 }}>
                                   {i.offerPercentage && i.offerPercentage > 0 ? (
                                     <span className="badge badge-emerald" style={{ fontWeight: 700 }}>
@@ -16347,7 +16328,7 @@ export function App() {
                               </tr>
                               {expandedProductIds.has(i.id) && (
                                 <tr key={`variants-subtable-${i.id}`} style={{ background: '#f8fafc' }}>
-                                  <td colSpan={can(user?.role as any, 'purchases') ? 12 : 11} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
+                                  <td colSpan={10} style={{ padding: '0.65rem 1rem 0.85rem 2.2rem' }}>
                                     <div style={{ background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '8px', padding: '0.75rem', boxShadow: '0 2px 4px rgba(0,0,0,0.04)' }}>
                                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
                                         <div style={{ fontWeight: 700, fontSize: '0.82rem', color: '#1e293b', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -16435,7 +16416,7 @@ export function App() {
                           ))}
                           {filteredMasterItems.length === 0 && (
                             <tr>
-                              <td colSpan={can(user?.role as any, 'purchases') ? 15 : 14} style={{ textAlign: 'center', padding: '2rem', color: '#94a3b8' }}>
+                              <td colSpan={10} style={{ textAlign: 'center', padding: '2rem', color: '#94a3b8' }}>
                                 No products match your search or filter criteria.
                               </td>
                             </tr>

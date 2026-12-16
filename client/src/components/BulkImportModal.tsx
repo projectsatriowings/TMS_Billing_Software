@@ -421,20 +421,19 @@ export const TEMPLATE_COLUMNS = [
   'Size',
   'Cost',
   'Stock',
-  'Purchase Date',
 ];
 
 export const SAMPLE_SUPPLIER_ROWS = [
-  ["Men's Cotton Formal Shirt", 'M', '350', '25', new Date().toISOString().split('T')[0]],
-  ["Men's Cotton Formal Shirt", 'L', '350', '25', new Date().toISOString().split('T')[0]],
-  ["Men's Cotton Formal Shirt", 'XL', '370', '12', new Date().toISOString().split('T')[0]],
-  ['Floral Printed Kurti', 'M', '220', '40', new Date().toISOString().split('T')[0]],
-  ['Floral Printed Kurti', 'L', '220', '20', new Date().toISOString().split('T')[0]],
-  ['Boys Denim Shorts', '30', '180', '30', new Date().toISOString().split('T')[0]],
-  ['Boys Denim Shorts', '32', '190', '15', new Date().toISOString().split('T')[0]],
-  ["Men's Rubber Slippers", '8', '75', '50', new Date().toISOString().split('T')[0]],
-  ["Men's Rubber Slippers", '9', '80', '30', new Date().toISOString().split('T')[0]],
-  ['5L Plastic Storage Container', 'Free Size', '110', '20', new Date().toISOString().split('T')[0]],
+  ["Men's Cotton Formal Shirt", 'M', '350', '25'],
+  ["Men's Cotton Formal Shirt", 'L', '350', '25'],
+  ["Men's Cotton Formal Shirt", 'XL', '370', '12'],
+  ['Floral Printed Kurti', 'M', '220', '40'],
+  ['Floral Printed Kurti', 'L', '220', '20'],
+  ['Boys Denim Shorts', '30', '180', '30'],
+  ['Boys Denim Shorts', '32', '190', '15'],
+  ["Men's Rubber Slippers", '8', '75', '50'],
+  ["Men's Rubber Slippers", '9', '80', '30'],
+  ['5L Plastic Storage Container', 'Free Size', '110', '20'],
 ];
 
 export function isUrlOrDriveLink(val: string | null | undefined): boolean {
@@ -2701,7 +2700,6 @@ export function BulkImportModal({ categories, existingItems = [], shopName, bran
       r.size || '',
       r.costPrice,
       r.openingStock,
-      r.purchaseDate || '',
       r.status,
       r.errors.map((e) => e.message).join(' | '),
     ]);

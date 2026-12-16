@@ -1544,7 +1544,7 @@ export function registerItemsBulk(r: Router) {
           productBarcodeColumns,
           productBarcodesToInsert,
           100,
-          "ON CONFLICT (tenant_id, barcode) WHERE barcode_type = 'INTERNAL' DO UPDATE SET product_id = EXCLUDED.product_id, branch_id = COALESCE(EXCLUDED.branch_id, product_barcodes.branch_id)",
+          "ON CONFLICT (tenant_id, branch_id, barcode) WHERE barcode_type = 'INTERNAL' DO UPDATE SET product_id = EXCLUDED.product_id",
         );
       }
 
@@ -1650,7 +1650,7 @@ export function registerItemsBulk(r: Router) {
         let msg = 'Duplicate record conflict detected during import';
         if (err.constraint === 'items_sku_uq' || err.constraint === 'items_branch_sku_uq') {
           msg = 'One or more items has a SKU that already exists.';
-        } else if (err.constraint === 'items_barcode_uq' || err.constraint === 'product_barcodes_internal_uq' || err.constraint === 'product_barcodes_uq') {
+        } else if (err.constraint === 'items_barcode_uq' || err.constraint === 'items_branch_barcode_uq' || err.constraint === 'product_barcodes_internal_uq' || err.constraint === 'product_barcodes_internal_branch_uq' || err.constraint === 'product_barcodes_uq') {
           msg = 'One or more items has a barcode that already exists in the catalog.';
         }
         throw conflict(msg, 'DUPLICATE', { detail: err.detail, constraint: err.constraint });

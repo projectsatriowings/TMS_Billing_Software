@@ -3185,4 +3185,21 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_sched_sub_tenant ON scheduled_subscriptions (tenant_id, status, scheduled_start_date ASC)`,
     ],
   },
+  {
+    // Barcodes and SKUs are unique per BRANCH, not per company. Migration 96 made them company-wide,
+    // which broke receiving a stock transfer (the destination branch gets its own copy of the product
+    // with the same barcode / SKU) and adding the same product in two branches.
+    version: 108,
+    statements: [
+      `DROP INDEX IF EXISTS items_barcode_uq`,
+      `DROP INDEX IF EXISTS items_branch_barcode_uq`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS items_branch_barcode_uq ON items (tenant_id, branch_id, barcode) WHERE barcode IS NOT NULL AND barcode <> ''`,
+      `DROP INDEX IF EXISTS items_sku_uq`,
+      `DROP INDEX IF EXISTS items_branch_sku_uq`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS items_branch_sku_uq ON items (tenant_id, branch_id, lower(sku)) WHERE sku IS NOT NULL AND sku <> ''`,
+      `DROP INDEX IF EXISTS product_barcodes_internal_uq`,
+      `DROP INDEX IF EXISTS product_barcodes_internal_branch_uq`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS product_barcodes_internal_branch_uq ON product_barcodes (tenant_id, branch_id, barcode) WHERE barcode_type = 'INTERNAL'`,
+    ],
+  },
 ];

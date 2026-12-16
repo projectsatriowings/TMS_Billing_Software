@@ -1,7 +1,7 @@
 import type http from 'node:http';
 import type { DB } from './db/index.ts';
 import { makeAuthenticator } from './auth.ts';
-import { createHandler, Router } from './http.ts';
+import { createHandler, Router, type Handler } from './http.ts';
 import { registerAuth } from './routes/auth.ts';
 import { registerMeta } from './routes/meta.ts';
 import { registerShop } from './routes/shop.ts';
@@ -46,11 +46,30 @@ import { registerModuleManagement } from './routes/moduleManagement.ts';
 import { registerDeveloper } from './routes/developer.ts';
 import { registerSubscriptions } from './routes/subscriptions.ts';
 import { registerTenantBilling } from './routes/tenantBilling.ts';
-import { getTenantDb } from './db/tenantManager.ts';
+import { getTenantDb, syncTenantDirectory } from './db/tenantManager.ts';
 import { registerVariants } from './routes/variants.ts';
 import { registerTailoring } from './routes/tailoring.ts';
 import { registerDamagedStock } from './routes/damagedStock.ts';
 import { registerTemporarySales } from './routes/temporarySales.ts';
+
+/**
+ * Routes that create, edit, disable or delete users. After each successful change the tenant's
+ * login directory is re-synced, otherwise users of tenants with a dedicated database cannot sign in.
+ */
+function withUserDirectorySync(r: Router): Router {
+  const wrap = (handlers: Handler[]): Handler[] => handlers.map((fn, i) => (i < handlers.length - 1 ? fn : async (ctx) => {
+    const out = await fn(ctx);
+    const tenantId = ctx.user?.tenantId;
+    if (tenantId) await syncTenantDirectory(ctx.masterDb, ctx.db, tenantId);
+    return out;
+  }));
+  return Object.assign(Object.create(r) as Router, {
+    post: (p: string, ...h: Handler[]) => r.post(p, ...wrap(h)),
+    put: (p: string, ...h: Handler[]) => r.put(p, ...wrap(h)),
+    patch: (p: string, ...h: Handler[]) => r.patch(p, ...wrap(h)),
+    delete: (p: string, ...h: Handler[]) => r.delete(p, ...wrap(h)),
+  });
+}
 
 /** Every module adds one `registerXxx(r)` line here. Nothing else in the server needs to change. */
 export function buildRouter(tokens: { secret: string; ttlSeconds: number }): Router {
@@ -58,7 +77,7 @@ export function buildRouter(tokens: { secret: string; ttlSeconds: number }): Rou
   registerMeta(r);
   registerAuth(r, tokens);
   registerShop(r);
-  registerUsers(r);
+  registerUsers(withUserDirectorySync(r));
   registerItems(r);
   registerItemsBulk(r);
   registerCategories(r);
@@ -71,7 +90,7 @@ export function buildRouter(tokens: { secret: string; ttlSeconds: number }): Rou
   registerPayments(r);
   registerInventory(r);
   registerShifts(r);
-  registerBranches(r);
+  registerBranches(withUserDirectorySync(r));
   registerScannerBridge(r);
   registerExpenses(r);
   registerGst(r);
@@ -85,8 +104,8 @@ export function buildRouter(tokens: { secret: string; ttlSeconds: number }): Rou
   registerCardTerminals(r);
   registerStockTransfers(r);
   registerPromotions(r);
-  registerUserManagement(r);
-  registerBranchUsers(r);
+  registerUserManagement(withUserDirectorySync(r));
+  registerBranchUsers(withUserDirectorySync(r));
   registerDriveProxy(r);
   registerSms(r);
   registerExchanges(r);
@@ -94,7 +113,7 @@ export function buildRouter(tokens: { secret: string; ttlSeconds: number }): Rou
   registerReturnReports(r);
   registerSupplierInvoices(r);
   registerWholesaleCustomers(r);
-registerWholesaleInvoices(r);
+  registerWholesaleInvoices(r);
   registerVariants(r);
   registerTailoring(r);
   registerDamagedStock(r);

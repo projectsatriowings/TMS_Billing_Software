@@ -3,7 +3,7 @@ import http from 'node:http';
 import https from 'node:https';
 import selfsigned from 'selfsigned';
 import { env } from './env.ts'; // must be first: it loads .env before anything reads process.env
-import { closeAllTenantPools, initDatabaseManager } from './db/tenantManager.ts';
+import { closeAllTenantPools, initDatabaseManager, syncAllTenantDirectories } from './db/tenantManager.ts';
 import { ensureDefaultPlans, ensureDeveloperPlatformAccount } from './services/subscriptionService.ts';
 import { createApp } from './app.ts';
 import { verifyMailer } from './services/mailer.ts';
@@ -27,6 +27,8 @@ async function main() {
 
   await ensureDefaultPlans(masterDb);
   await ensureDeveloperPlatformAccount(masterDb);
+  // Repair the login directory in the background (users created before it was kept in sync could not sign in).
+  syncAllTenantDirectories(masterDb).catch((err) => console.warn(JSON.stringify({ level: 'warn', msg: 'login directory backfill failed', error: String(err?.message ?? err) })));
 
   const staticDir = fs.existsSync(env.staticDir) ? env.staticDir : undefined;
   const app = createApp(masterDb, { masterDb, secret: env.jwtSecret, ttlSeconds: env.jwtTtlSeconds, staticDir });

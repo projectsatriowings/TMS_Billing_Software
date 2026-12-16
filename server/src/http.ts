@@ -332,7 +332,7 @@ export function createHandler(opts: ServerOptions): http.RequestListener {
           duplicateMsg = 'An expense with this number already exists. Please retry.';
         } else if (err.constraint === 'users_email_uq') {
           duplicateMsg = 'A user with this email address already exists.';
-        } else if (err.constraint === 'items_barcode_uq' || err.constraint === 'product_barcodes_uq' || err.constraint === 'product_barcodes_internal_uq' || err.constraint === 'product_barcodes_internal_branch_uq') {
+        } else if (err.constraint === 'items_barcode_uq' || err.constraint === 'items_branch_barcode_uq' || err.constraint === 'product_barcodes_uq' || err.constraint === 'product_barcodes_internal_uq' || err.constraint === 'product_barcodes_internal_branch_uq') {
           duplicateMsg = 'A product with this barcode already exists in your catalog.';
         } else if (err.constraint === 'items_sku_uq' || err.constraint === 'items_branch_sku_uq') {
           duplicateMsg = 'A product with this SKU already exists in your store.';

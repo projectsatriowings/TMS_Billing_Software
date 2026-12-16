@@ -1221,6 +1221,7 @@ export function registerStockTransfers(r: Router) {
       }
 
       let hasDiscrepancy = false;
+      const receivedDestItemIds: string[] = [];
       const receiptMap = new Map<string, { receivedQtyMilli: number; discrepancyReason?: string }>();
 
       for (const rItem of itemReceipts) {
@@ -1282,6 +1283,7 @@ export function registerStockTransfers(r: Router) {
         // Received stock always goes into the DESTINATION branch's own product record ("big box"),
         // never under the source branch's item id. Barcodes from the source are linked to that record.
         const destItemId = await resolveDestinationItem(q, tenantId, toBranchId, lineItemId);
+        receivedDestItemIds.push(destItemId);
 
         if (deltaToAddMilli > 0) {
           // Append positive stock movement at destination branch
@@ -1323,7 +1325,7 @@ export function registerStockTransfers(r: Router) {
       }
 
       // Synchronize product active status at destination branch (reactivates if restocked)
-      const receivedItemIds = lines.map((l: any) => l.destItemId || l.itemId || l.item_id).filter(Boolean);
+      const receivedItemIds = [...new Set(receivedDestItemIds.filter(Boolean))];
       if (receivedItemIds.length > 0) {
         await syncItemStockStatus(q, tenantId, receivedItemIds, toBranchId);
       }
