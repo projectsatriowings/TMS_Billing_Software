@@ -519,6 +519,9 @@ export interface StockTransferLine {
   id: string;
   transferId: string;
   itemId: string;
+  /** Size / colour variant being transferred (products with sizes). */
+  variantId?: string | null;
+  variantLabel?: string | null;
   itemName?: string;
   itemSku?: string | null;
   itemBarcode?: string | null;
@@ -573,6 +576,7 @@ export interface CreateStockTransferInput {
   status?: StockTransferStatus;
   lines: {
     itemId: string;
+    variantId?: string | null;
     qtyMilli: number;
     unit?: string;
     batchNo?: string;

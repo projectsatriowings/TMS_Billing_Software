@@ -3202,4 +3202,14 @@ export const MIGRATIONS: Migration[] = [
       `CREATE UNIQUE INDEX IF NOT EXISTS product_barcodes_internal_branch_uq ON product_barcodes (tenant_id, branch_id, barcode) WHERE barcode_type = 'INTERNAL'`,
     ],
   },
+  {
+    // Stock transfers move a specific size / colour (variant), and remember which product and
+    // variant record received the stock at the destination branch.
+    version: 109,
+    statements: [
+      `ALTER TABLE stock_transfer_lines ADD COLUMN IF NOT EXISTS variant_id TEXT`,
+      `ALTER TABLE stock_transfer_lines ADD COLUMN IF NOT EXISTS dest_item_id TEXT`,
+      `ALTER TABLE stock_transfer_lines ADD COLUMN IF NOT EXISTS dest_variant_id TEXT`,
+    ],
+  },
 ];

@@ -10,8 +10,10 @@ import {
   receiveStockTransfer,
   acceptStockTransfer,
   cancelStockTransfer,
+  getStockTransferReceivePreview,
   api,
   type User,
+  type TransferNewItem,
 } from '../../api';
 import { BranchContext } from '../../contexts/BranchContext';
 import type {
@@ -89,7 +91,10 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
   const [wizardNotes, setWizardNotes] = useState<string>('');
   const [wizardLines, setWizardLines] = useState<
     {
+      /** Row key: the variant id for a size / colour, otherwise the product id. */
+      lineKey: string;
       itemId: string;
+      variantId?: string | null;
       name: string;
       sku: string;
       barcode?: string;
@@ -131,6 +136,23 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
     }[]
   >([]);
   const [submittingReceive, setSubmittingReceive] = useState(false);
+  // Products / sizes that are new to the receiving branch (prices in rupees, editable before accepting)
+  const [receiveNewItems, setReceiveNewItems] = useState<
+    (TransferNewItem & { cost: string; price: string; mrp: string })[]
+  >([]);
+  const toRupeeInput = (minor: number | null | undefined) =>
+    minor === null || minor === undefined ? '' : String(Number(minor) / 100);
+  const loadReceiveNewItems = async (transferId: string): Promise<number> => {
+    const preview = await getStockTransferReceivePreview(transferId);
+    const items = (preview.newItems || []).map((n) => ({
+      ...n,
+      cost: toRupeeInput(n.costMinor),
+      price: toRupeeInput(n.priceMinor),
+      mrp: toRupeeInput(n.mrpMinor),
+    }));
+    setReceiveNewItems(items);
+    return items.length;
+  };
 
   // Dispatch confirmation modal
   const [showDispatchModal, setShowDispatchModal] = useState(false);
@@ -430,6 +452,12 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
   const handleDirectAccept = async (id: string) => {
     try {
       setSubmittingAcceptId(id);
+      // Products / sizes new to this branch need confirmation (new barcodes, prices, categories)
+      const preview = await getStockTransferReceivePreview(id);
+      if ((preview.newItems || []).length > 0) {
+        await handleDirectReceive(id);
+        return;
+      }
       const res = await acceptStockTransfer(id);
       showToastRef.current(res.message || 'Transfer accepted successfully! Stock updated for both branches.', 'success');
       onReloadItemsRef.current?.();
@@ -563,6 +591,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
       setDetailedActivityLog(res.activityLog || []);
 
       if (res.lines && res.lines.length > 0) {
+        await loadReceiveNewItems(id);
         setReceiveLines(
           res.lines.map((l: any) => ({
             lineId: l.id,
@@ -604,11 +633,8 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
 
   // Screen 3: Add product to transfer list
   const handleAddProductToTransfer = (prod: any) => {
-    const isAlreadyAdded = wizardLines.some((l) =>
-      l.itemId === prod.id ||
-      (prod.sku && l.sku && l.sku.trim().toUpperCase() === prod.sku.trim().toUpperCase()) ||
-      (prod.barcode && l.barcode && l.barcode.trim() === prod.barcode.trim())
-    );
+    const lineKey: string = prod.variantId || prod.id;
+    const isAlreadyAdded = wizardLines.some((l) => l.lineKey === lineKey);
     if (isAlreadyAdded) {
       showToast(`"${prod.name}" is already in the transfer list. Adjust its quantity below.`, 'info');
       setShowProductDropdown(false);
@@ -626,7 +652,9 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
     setWizardLines((prev) => [
       ...prev,
       {
+        lineKey,
         itemId: prod.id,
+        variantId: prod.variantId || null,
         name: prod.name,
         sku: prod.sku || 'SKU-GEN',
         barcode: prod.barcode || '',
@@ -640,10 +668,10 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
   };
 
   // Screen 3: Update qty for line
-  const handleUpdateLineQty = (itemId: string, newQty: number) => {
+  const handleUpdateLineQty = (lineKey: string, newQty: number) => {
     setWizardLines((prev) =>
       prev.map((l) => {
-        if (l.itemId !== itemId) return l;
+        if (l.lineKey !== lineKey) return l;
         return {
           ...l,
           transferQty: isNaN(newQty) ? 0 : newQty,
@@ -653,8 +681,8 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
   };
 
   // Screen 3: Remove line
-  const handleRemoveLine = (itemId: string) => {
-    setWizardLines((prev) => prev.filter((l) => l.itemId !== itemId));
+  const handleRemoveLine = (lineKey: string) => {
+    setWizardLines((prev) => prev.filter((l) => l.lineKey !== lineKey));
   };
 
   // Screen 3: Proceed to Review
@@ -691,6 +719,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
         notes: wizardNotes || undefined,
         lines: wizardLines.map((l) => ({
           itemId: l.itemId,
+          variantId: l.variantId || null,
           qtyMilli: Math.round(l.transferQty * 1000),
           unit: l.unit,
         })),
@@ -724,8 +753,14 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
   };
 
   // Screen 5: Open Receiving Modal
-  const handleOpenReceiveModal = () => {
-    if (!detailedLines) return;
+  const handleOpenReceiveModal = async () => {
+    if (!detailedLines || !detailedTransfer) return;
+    try {
+      await loadReceiveNewItems(detailedTransfer.id);
+    } catch (err: any) {
+      showToast(err.message || 'Failed to check products for this branch', 'error');
+      return;
+    }
     setReceiveLines(
       detailedLines.map((l) => ({
         lineId: l.id,
@@ -765,6 +800,28 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
         }
       }
 
+      const toMinor = (v: string) => Math.round(parseFloat(v) * 100);
+      const newItemsPayload: { lineId: string; costMinor?: number; priceMinor?: number; mrpMinor?: number | null }[] = [];
+      for (const n of receiveNewItems) {
+        const cost = n.cost.trim();
+        const price = n.price.trim();
+        const mrp = n.mrp.trim();
+        if (!price || !Number.isFinite(parseFloat(price)) || parseFloat(price) < 0) {
+          showToast(`Please enter a valid selling price for "${n.itemName}".`, 'error');
+          return;
+        }
+        if ((cost && (!Number.isFinite(parseFloat(cost)) || parseFloat(cost) < 0)) || (mrp && (!Number.isFinite(parseFloat(mrp)) || parseFloat(mrp) < 0))) {
+          showToast(`Prices for "${n.itemName}" must be valid amounts.`, 'error');
+          return;
+        }
+        newItemsPayload.push({
+          lineId: n.lineId,
+          costMinor: cost ? toMinor(cost) : 0,
+          priceMinor: toMinor(price),
+          mrpMinor: mrp ? toMinor(mrp) : null,
+        });
+      }
+
       setSubmittingReceive(true);
       const res = await receiveStockTransfer(detailedTransfer.id, {
         lines: receiveLines.map((l) => ({
@@ -772,9 +829,15 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
           receivedQty: l.receivedQty,
           discrepancyReason: l.discrepancyReason.trim() || undefined,
         })),
+        newItems: newItemsPayload,
       });
 
-      showToast(res.message || 'Transfer received successfully!', 'success');
+      showToast(
+        newItemsPayload.length > 0
+          ? `${res.message || 'Transfer received.'} ${newItemsPayload.length} new product(s) created with new barcodes — print their labels from Products → Bulk Print Labels.`
+          : (res.message || 'Transfer received successfully!'),
+        'success'
+      );
       setShowReceiveModal(false);
       onReloadItems?.();
       handleViewTransferDetails(detailedTransfer.id);
@@ -2045,16 +2108,12 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                   </div>
                 ) : (
                   branchProducts.map((p) => {
-                    const isAlreadyAdded = wizardLines.some((l) =>
-                      l.itemId === p.id ||
-                      (p.sku && l.sku && l.sku.trim().toUpperCase() === p.sku.trim().toUpperCase()) ||
-                      (p.barcode && l.barcode && l.barcode.trim() === p.barcode.trim())
-                    );
+                    const isAlreadyAdded = wizardLines.some((l) => l.lineKey === (p.variantId || p.id));
                     const stock = p.availableStockUnits;
                     const isOutOfStock = stock <= 0;
                     return (
                       <div
-                        key={p.id}
+                        key={p.variantId || p.id}
                         onClick={() => {
                           if (isAlreadyAdded) return;
                           if (isOutOfStock) {
@@ -2191,7 +2250,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                     const maxStock = line.availableStockMilli / 1000;
                     const hasError = line.transferQty <= 0 || line.transferQty > maxStock;
                     return (
-                      <tr key={line.itemId} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                      <tr key={line.lineKey} style={{ borderBottom: '1px solid #f1f5f9' }}>
                         <td style={{ padding: '0.85rem 1rem' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
                             <div
@@ -2227,7 +2286,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                             step="any"
                             className="form-input"
                             value={line.transferQty === 0 ? '' : line.transferQty}
-                            onChange={(e) => handleUpdateLineQty(line.itemId, parseFloat(e.target.value))}
+                            onChange={(e) => handleUpdateLineQty(line.lineKey, parseFloat(e.target.value))}
                             style={{
                               width: '100%',
                               textAlign: 'center',
@@ -2250,7 +2309,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                         <td style={{ padding: '0.85rem 1rem', textAlign: 'center' }}>
                           <button
                             type="button"
-                            onClick={() => handleRemoveLine(line.itemId)}
+                            onClick={() => handleRemoveLine(line.lineKey)}
                             title="Remove product"
                             style={{
                               background: 'transparent',
@@ -2477,7 +2536,7 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                 </thead>
                 <tbody>
                   {wizardLines.map((l) => (
-                    <tr key={l.itemId} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                    <tr key={l.lineKey} style={{ borderBottom: '1px solid #f1f5f9' }}>
                       <td style={{ padding: '0.75rem 1rem', fontWeight: 600, color: '#1e293b' }}>
                         {l.name}
                       </td>
@@ -4427,6 +4486,70 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
               </div>
             </div>
 
+            {/* Products / sizes that are new to the receiving branch */}
+            {receiveNewItems.length > 0 && (() => {
+              const cats = [...new Set(receiveNewItems.flatMap((n) => n.missingCategories || []))];
+              const branchLabel = detailedTransfer.toBranchName || detailedTransfer.toBranch;
+              const priceInput = (idx: number, field: 'cost' | 'price' | 'mrp', placeholder: string) => (
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  className="form-input"
+                  placeholder={placeholder}
+                  value={receiveNewItems[idx][field]}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setReceiveNewItems((prev) => prev.map((n, i) => (i === idx ? { ...n, [field]: val } : n)));
+                  }}
+                  style={{ width: '100%', height: '34px', borderRadius: '6px', border: '1px solid #cbd5e1', textAlign: 'right', padding: '0 0.5rem', boxSizing: 'border-box', fontWeight: 600 }}
+                />
+              );
+              return (
+                <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '10px', padding: '0.9rem 1rem', marginBottom: '1.25rem' }}>
+                  <div style={{ fontWeight: 800, color: '#92400e', fontSize: '0.92rem' }}>
+                    {receiveNewItems.length} new product{receiveNewItems.length !== 1 ? 's' : ''} for {branchLabel}
+                  </div>
+                  <div style={{ fontSize: '0.8rem', color: '#78350f', marginTop: '4px', lineHeight: 1.45 }}>
+                    These are not in this store yet. Receiving will create them with <strong>new barcodes for this store</strong>.
+                    Print and stick the new labels before selling. Check the prices below.
+                  </div>
+                  {cats.length > 0 && (
+                    <div style={{ fontSize: '0.8rem', color: '#78350f', marginTop: '6px' }}>
+                      Categories that will be created in this store: <strong>{cats.join(', ')}</strong>
+                    </div>
+                  )}
+                  <div style={{ overflowX: 'auto', marginTop: '0.75rem', border: '1px solid #fde68a', borderRadius: '8px', background: '#ffffff' }}>
+                    <table className="table" style={{ width: '100%', fontSize: '0.83rem', borderCollapse: 'collapse' }}>
+                      <thead>
+                        <tr style={{ background: '#fef3c7', textAlign: 'left', color: '#78350f' }}>
+                          <th style={{ padding: '0.55rem 0.75rem', fontWeight: 700 }}>Product</th>
+                          <th style={{ padding: '0.55rem 0.75rem', fontWeight: 700, width: '110px' }}>Cost ₹</th>
+                          <th style={{ padding: '0.55rem 0.75rem', fontWeight: 700, width: '110px' }}>Selling ₹ *</th>
+                          <th style={{ padding: '0.55rem 0.75rem', fontWeight: 700, width: '110px' }}>MRP ₹</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {receiveNewItems.map((n, idx) => (
+                          <tr key={n.lineId} style={{ borderTop: '1px solid #fef3c7' }}>
+                            <td style={{ padding: '0.55rem 0.75rem' }}>
+                              <div style={{ fontWeight: 700, color: '#1e293b' }}>{n.itemName}</div>
+                              <div style={{ fontSize: '0.72rem', color: '#92400e', marginTop: '2px' }}>
+                                {n.isNewProduct ? 'New product' : 'New size for an existing product'} • new barcode
+                              </div>
+                            </td>
+                            <td style={{ padding: '0.55rem 0.75rem' }}>{priceInput(idx, 'cost', '0')}</td>
+                            <td style={{ padding: '0.55rem 0.75rem' }}>{priceInput(idx, 'price', 'Price')}</td>
+                            <td style={{ padding: '0.55rem 0.75rem' }}>{priceInput(idx, 'mrp', '—')}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Table of items to receive */}
             <div style={{ overflowX: 'auto', marginBottom: '1.5rem', maxHeight: '360px', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
               <table className="table" style={{ width: '100%', fontSize: '0.85rem', borderCollapse: 'collapse' }}>
@@ -4586,7 +4709,11 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
                   boxShadow: '0 2px 8px rgba(22, 163, 74, 0.35)',
                 }}
               >
-                {submittingReceive ? 'Processing Receipt...' : '✓ Confirm Stock Receipt'}
+                {submittingReceive
+                  ? 'Processing Receipt...'
+                  : receiveNewItems.length > 0
+                    ? '✓ Create Products & Receive Stock'
+                    : '✓ Confirm Stock Receipt'}
               </button>
             </div>
           </div>

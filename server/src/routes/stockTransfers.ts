@@ -5,6 +5,7 @@ import { newId } from '../security.ts';
 import type { Queryable } from '../db/index.ts';
 import type { StockTransfer, StockTransferLine, StockTransferStatus, StockMove } from '../../../shared/types.ts';
 import { syncItemStockStatus } from '../services/stockStatus.ts';
+import { generateUniqueInternalBarcode } from '../../../shared/bulkImport.ts';
 
 async function resolveBranch(
   db: { one: <T>(sql: string, params?: unknown[]) => Promise<T | null | undefined> },
@@ -65,115 +66,230 @@ async function getActiveOperatingBranch(
   return await resolveBranch(db, tenantId, rawBranch);
 }
 
-/** All barcodes a product is known by: its own barcode plus any linked in product_barcodes. */
-async function getItemBarcodes(
-  q: Queryable,
-  tenantId: string,
-  itemId: string,
-): Promise<{ barcode: string; barcodeType: string }[]> {
-  const item = await q.one<any>('SELECT barcode, barcode_type FROM items WHERE id = ? AND tenant_id = ?', [itemId, tenantId]);
-  const rows = await q.query<any>(
-    'SELECT barcode, barcode_type FROM product_barcodes WHERE tenant_id = ? AND product_id = ?',
-    [tenantId, itemId],
-  );
-  const out = new Map<string, string>();
-  const ownBarcode = String(item?.barcode ?? '').trim();
-  if (ownBarcode) {
-    out.set(ownBarcode, item?.barcodeType ?? item?.barcode_type ?? (ownBarcode.startsWith('20') && ownBarcode.length === 13 ? 'INTERNAL' : 'MANUFACTURER'));
-  }
-  for (const r of rows) {
-    const bc = String(r.barcode ?? '').trim();
-    if (bc && !out.has(bc)) out.set(bc, r.barcodeType ?? r.barcode_type ?? 'MANUFACTURER');
-  }
-  return [...out.entries()].map(([barcode, barcodeType]) => ({ barcode, barcodeType }));
+/** "M", "M / Red", or "" — the readable size / colour of a variant. */
+export function variantLabelOf(v: { size?: string | null; colour?: string | null } | null | undefined): string {
+  if (!v) return '';
+  return [v.size, v.colour].map((x) => String(x ?? '').trim()).filter(Boolean).join(' / ');
 }
 
 /**
- * Finds the destination branch's own product record for a transferred item, creating one if the
- * branch does not stock it yet. Matching order: same record, SKU, any barcode, then name.
- * Never returns the source branch's item id (unless that item already belongs to the destination).
+ * Every barcode used anywhere in the company (all branches): product barcodes, linked barcodes and
+ * variant barcodes. New barcodes for transferred stock are generated outside this set, so a barcode
+ * always identifies exactly one record in one branch.
+ */
+async function collectTenantBarcodes(q: Queryable, tenantId: string): Promise<Set<string>> {
+  const rows = await q.query<{ barcode: string }>(
+    `SELECT barcode FROM items WHERE tenant_id = ? AND barcode IS NOT NULL AND barcode <> ''
+     UNION SELECT barcode FROM product_barcodes WHERE tenant_id = ? AND barcode IS NOT NULL AND barcode <> ''
+     UNION SELECT barcode FROM variants WHERE tenant_id = ? AND barcode IS NOT NULL AND barcode <> ''`,
+    [tenantId, tenantId, tenantId],
+  );
+  return new Set(rows.map((r) => String(r.barcode).trim()));
+}
+
+function nextBarcode(used: Set<string>): string {
+  const bc = generateUniqueInternalBarcode(used, new Set<string>());
+  used.add(bc);
+  return bc;
+}
+
+interface SrcCategory { id: string; name: string; description: string | null; parentId: string | null; branchId: string | null }
+
+async function loadCategory(q: Queryable, tenantId: string, id: string | null | undefined): Promise<SrcCategory | null> {
+  if (!id) return null;
+  const c = await q.one<any>('SELECT id, name, description, parent_id, branch_id FROM categories WHERE id = ? AND tenant_id = ?', [id, tenantId]);
+  if (!c) return null;
+  return { id: c.id, name: c.name, description: c.description ?? null, parentId: c.parentId ?? c.parent_id ?? null, branchId: c.branchId ?? c.branch_id ?? null };
+}
+
+/**
+ * The destination branch's category with the same name (and same parent) as the source category.
+ * With `create`, a missing category (and its missing parent) is created in the destination branch.
+ * Returns null when there is nothing to map, or when it is missing and `create` is false.
+ */
+async function destCategoryFor(
+  q: Queryable,
+  tenantId: string,
+  toBranchId: string,
+  srcCategoryId: string | null | undefined,
+  create: boolean,
+  created?: string[],
+): Promise<string | null> {
+  const src = await loadCategory(q, tenantId, srcCategoryId);
+  if (!src) return null;
+  if (!src.branchId || src.branchId === toBranchId) return src.id; // shared or already the destination's own
+  let destParentId: string | null = null;
+  if (src.parentId) {
+    destParentId = await destCategoryFor(q, tenantId, toBranchId, src.parentId, create, created);
+    if (!destParentId && !create) return null;
+  }
+  const existing = await q.one<{ id: string }>(
+    `SELECT id FROM categories
+     WHERE tenant_id = ? AND branch_id = ? AND LOWER(TRIM(name)) = LOWER(TRIM(?)) AND parent_id IS NOT DISTINCT FROM ?
+     ORDER BY active DESC, created_at ASC LIMIT 1`,
+    [tenantId, toBranchId, src.name, destParentId],
+  );
+  if (existing?.id) return existing.id;
+  if (!create) return null;
+  const id = newId('cat');
+  await q.exec(
+    'INSERT INTO categories (id, tenant_id, branch_id, name, description, parent_id, active) VALUES (?, ?, ?, ?, ?, ?, true)',
+    [id, tenantId, toBranchId, src.name, src.description, destParentId],
+  );
+  created?.push(src.name);
+  return id;
+}
+
+/** Names of the source item's categories that the destination branch does not have yet. */
+async function missingCategoryNames(q: Queryable, tenantId: string, toBranchId: string, srcItem: any): Promise<string[]> {
+  const out: string[] = [];
+  for (const catId of [srcItem.categoryId ?? srcItem.category_id, srcItem.subcategoryId ?? srcItem.subcategory_id]) {
+    let cur = await loadCategory(q, tenantId, catId);
+    const chain: SrcCategory[] = [];
+    while (cur) { chain.unshift(cur); cur = await loadCategory(q, tenantId, cur.parentId); }
+    for (const c of chain) {
+      if (!(await destCategoryFor(q, tenantId, toBranchId, c.id, false)) && !out.includes(c.name)) out.push(c.name);
+    }
+  }
+  return out;
+}
+
+/**
+ * The destination branch's own record of the transferred product (matched by SKU, then name).
+ * Barcodes are not used for matching: each branch has its own barcodes.
+ */
+async function findDestinationItem(q: Queryable, tenantId: string, toBranchId: string, src: any): Promise<{ id: string; active: boolean } | null> {
+  if ((src.branchId ?? src.branch_id) === toBranchId) return { id: src.id, active: src.active !== false };
+  const sku = String(src.sku ?? '').trim();
+  const name = String(src.name ?? '').trim();
+  const match = await q.one<{ id: string; active: boolean }>(
+    `SELECT i.id, i.active FROM items i
+     WHERE i.tenant_id = ? AND i.branch_id = ? AND (
+       (?::text <> '' AND i.sku IS NOT NULL AND UPPER(TRIM(i.sku)) = UPPER(?::text))
+       OR (?::text <> '' AND LOWER(TRIM(i.name)) = LOWER(?::text))
+     )
+     ORDER BY
+       CASE WHEN ?::text <> '' AND i.sku IS NOT NULL AND UPPER(TRIM(i.sku)) = UPPER(?::text) THEN 0 ELSE 1 END,
+       i.active DESC, i.created_at ASC
+     LIMIT 1`,
+    [tenantId, toBranchId, sku, sku, name, name, sku, sku],
+  );
+  return match ?? null;
+}
+
+/** The destination product's variant with the same size and colour as the source variant. */
+async function findDestinationVariant(q: Queryable, tenantId: string, destItemId: string, srcVariant: any): Promise<{ id: string } | null> {
+  return (await q.one<{ id: string }>(
+    `SELECT id FROM variants
+     WHERE tenant_id = ? AND product_id = ?
+       AND LOWER(TRIM(COALESCE(size, ''))) = LOWER(TRIM(COALESCE(?::text, '')))
+       AND LOWER(TRIM(COALESCE(colour, ''))) = LOWER(TRIM(COALESCE(?::text, '')))
+     ORDER BY active DESC, created_at ASC LIMIT 1`,
+    [tenantId, destItemId, srcVariant.size ?? null, srcVariant.colour ?? null],
+  )) ?? null;
+}
+
+export interface NewItemPrices { costMinor?: number; priceMinor?: number; mrpMinor?: number | null }
+
+interface ReceiveCtx { usedBarcodes: Set<string>; createdCategories: string[] }
+
+/**
+ * Finds the destination branch's own product record, creating it if the branch does not stock the
+ * product yet: same details as the source, categories created in the destination branch if missing,
+ * and a NEW barcode (products with sizes keep barcodes on each size instead).
  */
 async function resolveDestinationItem(
   q: Queryable,
   tenantId: string,
   toBranchId: string,
   sourceItemId: string,
-): Promise<string> {
+  rc: ReceiveCtx,
+  prices?: NewItemPrices,
+): Promise<{ id: string; created: boolean }> {
   const src = await q.one<any>('SELECT * FROM items WHERE id = ? AND tenant_id = ?', [sourceItemId, tenantId]);
-  if (!src) return sourceItemId;
-  if ((src.branchId ?? src.branch_id) === toBranchId) return sourceItemId;
-
-  const sku = String(src.sku ?? '').trim();
-  const name = String(src.name ?? '').trim();
-  const barcodes = (await getItemBarcodes(q, tenantId, sourceItemId)).map((b) => b.barcode);
-
-  const match = await q.one<{ id: string; active: boolean }>(
-    `SELECT i.id, i.active FROM items i
-     WHERE i.tenant_id = ? AND i.branch_id = ? AND (
-       (?::text <> '' AND i.sku IS NOT NULL AND UPPER(TRIM(i.sku)) = UPPER(?::text))
-       OR (i.barcode IS NOT NULL AND TRIM(i.barcode) = ANY(?::text[]))
-       OR EXISTS (
-         SELECT 1 FROM product_barcodes pb
-         WHERE pb.tenant_id = i.tenant_id AND pb.product_id = i.id AND pb.barcode = ANY(?::text[])
-       )
-       OR (?::text <> '' AND LOWER(TRIM(i.name)) = LOWER(?::text))
-     )
-     ORDER BY
-       i.active DESC,
-       CASE
-         WHEN ?::text <> '' AND i.sku IS NOT NULL AND UPPER(TRIM(i.sku)) = UPPER(?::text) THEN 0
-         WHEN i.barcode IS NOT NULL AND TRIM(i.barcode) = ANY(?::text[]) THEN 1
-         WHEN LOWER(TRIM(i.name)) = LOWER(?::text) THEN 3
-         ELSE 2
-       END,
-       i.created_at ASC
-     LIMIT 1`,
-    [tenantId, toBranchId, sku, sku, barcodes, barcodes, name, name, sku, sku, barcodes, name],
-  );
+  if (!src) return { id: sourceItemId, created: false };
+  const match = await findDestinationItem(q, tenantId, toBranchId, src);
   if (match?.id) {
     if (match.active === false) {
       await q.exec('UPDATE items SET active = true, updated_at = now() WHERE id = ? AND tenant_id = ?', [match.id, tenantId]);
     }
-    return match.id;
+    return { id: match.id, created: false };
   }
 
-  // Destination does not stock this product yet: create its own record (copy of the source product).
+  const hasVariants = Boolean(await q.one('SELECT 1 FROM variants WHERE tenant_id = ? AND product_id = ? LIMIT 1', [tenantId, sourceItemId]));
+  const srcBarcode = String(src.barcode ?? '').trim();
+  const newBarcode = !hasVariants && srcBarcode ? nextBarcode(rc.usedBarcodes) : null;
+  const categoryId = await destCategoryFor(q, tenantId, toBranchId, src.categoryId ?? src.category_id, true, rc.createdCategories);
+  const subcategoryId = await destCategoryFor(q, tenantId, toBranchId, src.subcategoryId ?? src.subcategory_id, true, rc.createdCategories);
+
   const newItemId = newId('i');
   await q.exec(
     `INSERT INTO items (
-       id, tenant_id, branch_id, name, sku, barcode, barcode_type, hsn, unit, category,
-       price_minor, wholesale_price_minor, min_wholesale_qty_milli, cost_minor, tax_rate_bp, tax_inclusive, track_stock,
+       id, tenant_id, branch_id, name, sku, barcode, barcode_type, hsn, unit, category, category_id, subcategory_id,
+       price_minor, mrp_minor, wholesale_price_minor, min_wholesale_qty_milli, cost_minor, tax_rate_bp, tax_inclusive, track_stock,
        reorder_milli, preferred_supplier_id, favorite, custom, active, image_url
      )
-     SELECT ?, tenant_id, ?, name, sku, barcode, barcode_type, hsn, unit, category,
-            price_minor, wholesale_price_minor, min_wholesale_qty_milli, cost_minor, tax_rate_bp, tax_inclusive, track_stock,
+     SELECT ?, tenant_id, ?, name, sku, ?, CASE WHEN ?::text IS NULL THEN barcode_type ELSE 'INTERNAL' END, hsn, unit, category, ?, ?,
+            COALESCE(?::bigint, price_minor), COALESCE(?::bigint, mrp_minor), wholesale_price_minor, min_wholesale_qty_milli, COALESCE(?::bigint, cost_minor), tax_rate_bp, tax_inclusive, track_stock,
             reorder_milli, preferred_supplier_id, false, custom, true, image_url
      FROM items WHERE id = ? AND tenant_id = ?`,
-    [newItemId, toBranchId, sourceItemId, tenantId],
+    [
+      newItemId, toBranchId, newBarcode, newBarcode, categoryId, subcategoryId,
+      prices?.priceMinor ?? null, prices?.mrpMinor ?? null, prices?.costMinor ?? null,
+      sourceItemId, tenantId,
+    ],
   );
-  return newItemId;
+  if (newBarcode) {
+    await q.exec(
+      `INSERT INTO product_barcodes (id, tenant_id, branch_id, product_id, barcode, barcode_type, created_at)
+       VALUES (?, ?, ?, ?, ?, 'INTERNAL', now())`,
+      [newId('bc'), tenantId, toBranchId, newItemId, newBarcode],
+    );
+  }
+  return { id: newItemId, created: true };
 }
 
-/** Links every barcode of the source product to the destination's own product, skipping ones the branch already uses. */
-async function linkSourceBarcodesToDestination(
+/** Finds or creates the destination product's variant for the transferred size / colour (new barcode when created). */
+async function resolveDestinationVariant(
   q: Queryable,
   tenantId: string,
   toBranchId: string,
-  sourceItemId: string,
   destItemId: string,
-): Promise<void> {
-  for (const { barcode, barcodeType } of await getItemBarcodes(q, tenantId, sourceItemId)) {
-    const taken = await q.one(
-      'SELECT id FROM product_barcodes WHERE tenant_id = ? AND branch_id = ? AND barcode = ? LIMIT 1',
-      [tenantId, toBranchId, barcode],
-    );
-    if (taken) continue;
-    await q.exec(
-      `INSERT INTO product_barcodes (id, tenant_id, branch_id, product_id, barcode, barcode_type, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, now())`,
-      [newId('bc'), tenantId, toBranchId, destItemId, barcode, barcodeType === 'INTERNAL' ? 'INTERNAL' : 'MANUFACTURER'],
-    );
+  srcVariantId: string,
+  rc: ReceiveCtx,
+  prices?: NewItemPrices,
+): Promise<{ id: string; created: boolean } | null> {
+  const sv = await q.one<any>('SELECT * FROM variants WHERE id = ? AND tenant_id = ?', [srcVariantId, tenantId]);
+  if (!sv) return null;
+  if ((sv.productId ?? sv.product_id) === destItemId) return { id: sv.id, created: false };
+  const match = await findDestinationVariant(q, tenantId, destItemId, sv);
+  if (match?.id) {
+    await q.exec('UPDATE variants SET active = true, updated_at = now() WHERE id = ? AND tenant_id = ? AND active = false', [match.id, tenantId]);
+    return { id: match.id, created: false };
   }
+  const id = newId('var');
+  const barcode = nextBarcode(rc.usedBarcodes);
+  await q.exec(
+    `INSERT INTO variants (
+       id, tenant_id, product_id, size, colour, pattern, sku, barcode,
+       price_minor, mrp_minor, cost_minor, stock_milli, reorder_level_milli, active, offer_percentage, uom
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, true, ?, ?)`,
+    [
+      id, tenantId, destItemId, sv.size ?? null, sv.colour ?? null, sv.pattern ?? null, sv.sku ?? null, barcode,
+      prices?.priceMinor ?? Number(sv.priceMinor ?? sv.price_minor ?? 0),
+      prices?.mrpMinor !== undefined ? prices.mrpMinor : (sv.mrpMinor ?? sv.mrp_minor ?? null),
+      prices?.costMinor ?? Number(sv.costMinor ?? sv.cost_minor ?? 0),
+      Number(sv.reorderLevelMilli ?? sv.reorder_level_milli ?? 0),
+      sv.offerPercentage ?? sv.offer_percentage ?? 0,
+      sv.uom ?? 'pcs',
+    ],
+  );
+  await q.exec(
+    `INSERT INTO product_barcodes (id, tenant_id, branch_id, product_id, barcode, barcode_type, created_at)
+     VALUES (?, ?, ?, ?, ?, 'INTERNAL', now())`,
+    [newId('bc'), tenantId, toBranchId, destItemId, barcode],
+  );
+  return { id, created: true };
 }
 
 export function registerStockTransfers(r: Router) {
@@ -466,8 +582,16 @@ export function registerStockTransfers(r: Router) {
             AND pb.product_id = ANY(all_item_ids)
             AND LOWER(pb.barcode) LIKE ?
         )
+        OR EXISTS (
+          SELECT 1
+          FROM variants v
+          WHERE v.tenant_id = ?
+            AND v.product_id = ANY(all_item_ids)
+            AND v.active = true
+            AND (LOWER(COALESCE(v.sku, '')) LIKE ? OR LOWER(COALESCE(v.barcode, '')) LIKE ?)
+        )
       )`;
-      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, tenantId, `%${q}%`);
+      params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, tenantId, `%${q}%`, tenantId, `%${q}%`, `%${q}%`);
     }
 
     if (categoryParam && categoryParam.toUpperCase() !== 'ALL') {
@@ -484,9 +608,28 @@ export function registerStockTransfers(r: Router) {
 
     const rows = await ctx.db.query<any>(querySql, params);
 
-    return {
-      branch: fb.code,
-      items: rows.map((r) => ({
+    // Products with sizes / colours are listed one row per variant: each size has its own stock.
+    const idsOf = (r: any): string[] => (r.allItemIds ?? r.all_item_ids ?? [r.id]) as string[];
+    const productIds = [...new Set(rows.flatMap(idsOf))];
+    const variantRows = productIds.length
+      ? await ctx.db.query<any>(
+          `SELECT id, product_id, size, colour, sku, barcode, stock_milli, cost_minor, price_minor
+           FROM variants WHERE tenant_id = ? AND product_id = ANY(?) AND active = true
+           ORDER BY product_id, created_at ASC`,
+          [tenantId, productIds],
+        )
+      : [];
+    const variantsByProduct = new Map<string, any[]>();
+    for (const v of variantRows) {
+      const pid = v.productId ?? v.product_id;
+      if (!variantsByProduct.has(pid)) variantsByProduct.set(pid, []);
+      variantsByProduct.get(pid)!.push(v);
+    }
+    const qLower = q;
+
+    const items: any[] = [];
+    for (const r of rows) {
+      const base = {
         id: r.id,
         name: r.name,
         sku: r.sku || null,
@@ -499,11 +642,95 @@ export function registerStockTransfers(r: Router) {
         availableStockMilli: Number(r.availableStockMilli ?? r.available_stock_milli ?? 0),
         availableStockUnits: Number(r.availableStockMilli ?? r.available_stock_milli ?? 0) / 1000,
         allItemIds: r.allItemIds ?? r.all_item_ids ?? [r.id],
-      })),
+        variantId: null as string | null,
+        variantLabel: null as string | null,
+        productName: r.name,
+      };
+      const vs = idsOf(r).flatMap((id) => variantsByProduct.get(id) ?? []);
+      if (vs.length === 0) {
+        items.push(base);
+        continue;
+      }
+      const productMatches = !qLower
+        || String(r.name ?? '').toLowerCase().includes(qLower)
+        || String(r.sku ?? '').toLowerCase().includes(qLower)
+        || String(r.category ?? '').toLowerCase().includes(qLower);
+      for (const v of vs) {
+        const label = variantLabelOf(v);
+        const stockMilli = Number(v.stockMilli ?? v.stock_milli ?? 0);
+        const vSku = v.sku || r.sku || null;
+        const vBarcode = v.barcode || null;
+        if (!productMatches && qLower
+          && !String(vSku ?? '').toLowerCase().includes(qLower)
+          && !String(vBarcode ?? '').toLowerCase().includes(qLower)
+          && !label.toLowerCase().includes(qLower)) continue;
+        if (availableOnly && stockMilli <= 0) continue;
+        items.push({
+          ...base,
+          name: label ? `${r.name} (${label})` : r.name,
+          sku: vSku,
+          barcode: vBarcode,
+          costMinor: Number(v.costMinor ?? v.cost_minor ?? base.costMinor),
+          priceMinor: Number(v.priceMinor ?? v.price_minor ?? base.priceMinor),
+          availableStockMilli: stockMilli,
+          availableStockUnits: stockMilli / 1000,
+          variantId: v.id,
+          variantLabel: label || null,
+        });
+      }
+    }
+
+    return {
+      branch: fb.code,
+      items,
     };
   });
 
   // 4. Get single stock transfer details, lines, and stock movement records
+  // What receiving will create at the destination branch: products / sizes it does not stock yet
+  // (with the sender's prices, editable before accepting) and categories that will be created.
+  r.get('/api/stock-transfers/:id/receive-preview', requireUser, async (ctx) => {
+    const tenantId = ctx.user!.tenantId;
+    const st = await ctx.db.one<any>('SELECT * FROM stock_transfers WHERE tenant_id = ? AND id = ?', [tenantId, ctx.params.id]);
+    if (!st) throw notFound('Stock transfer not found.');
+    const tb = await resolveBranch(ctx.db, tenantId, st.toBranch ?? st.to_branch);
+    const toBranchId = tb?.id || (st.toBranch ?? st.to_branch);
+    const lineRows = await ctx.db.query<any>(
+      'SELECT id, item_id, variant_id FROM stock_transfer_lines WHERE tenant_id = ? AND transfer_id = ? ORDER BY created_at ASC',
+      [tenantId, st.id],
+    );
+    const out: any[] = [];
+    for (const l of lineRows) {
+      const src = await ctx.db.one<any>('SELECT * FROM items WHERE id = ? AND tenant_id = ?', [l.itemId ?? l.item_id, tenantId]);
+      if (!src) continue;
+      const variantId = l.variantId ?? l.variant_id ?? null;
+      const sv = variantId ? await ctx.db.one<any>('SELECT * FROM variants WHERE id = ? AND tenant_id = ?', [variantId, tenantId]) : null;
+      const destItem = await findDestinationItem(ctx.db, tenantId, toBranchId, src);
+      const destVariant = sv && destItem
+        ? ((sv.productId ?? sv.product_id) === destItem.id ? { id: sv.id } : await findDestinationVariant(ctx.db, tenantId, destItem.id, sv))
+        : null;
+      const isNewProduct = !destItem;
+      const isNewSize = Boolean(sv) && !destVariant;
+      if (!isNewProduct && !isNewSize) continue;
+      const label = variantLabelOf(sv);
+      const priceSrc = sv ?? src;
+      const mrp = priceSrc.mrpMinor ?? priceSrc.mrp_minor;
+      out.push({
+        lineId: l.id,
+        itemName: label ? `${src.name} (${label})` : src.name,
+        productName: src.name,
+        variantLabel: label || null,
+        isNewProduct,
+        isNewSize,
+        costMinor: Number(priceSrc.costMinor ?? priceSrc.cost_minor ?? 0),
+        priceMinor: Number(priceSrc.priceMinor ?? priceSrc.price_minor ?? 0),
+        mrpMinor: mrp === null || mrp === undefined ? null : Number(mrp),
+        missingCategories: isNewProduct ? await missingCategoryNames(ctx.db, tenantId, toBranchId, src) : [],
+      });
+    }
+    return { toBranch: tb?.code ?? (st.toBranch ?? st.to_branch), newItems: out };
+  });
+
   r.get('/api/stock-transfers/:id', requireUser, async (ctx) => {
     const tenantId = ctx.user!.tenantId;
     const transferId = ctx.params.id;
@@ -562,9 +789,13 @@ export function registerStockTransfers(r: Router) {
         stl.id,
         stl.transfer_id,
         stl.item_id,
+        stl.variant_id,
+        v.size AS variant_size,
+        v.colour AS variant_colour,
+        v.stock_milli AS variant_stock_milli,
         i.name AS item_name,
-        i.sku AS item_sku,
-        i.barcode AS item_barcode,
+        COALESCE(v.sku, i.sku) AS item_sku,
+        COALESCE(v.barcode, i.barcode) AS item_barcode,
         stl.qty_milli,
         stl.received_qty_milli,
         stl.discrepancy_milli,
@@ -590,16 +821,23 @@ export function registerStockTransfers(r: Router) {
         ), 0)::bigint AS available_stock_milli
        FROM stock_transfer_lines stl
        JOIN items i ON i.id = stl.item_id AND i.tenant_id = stl.tenant_id
+       LEFT JOIN variants v ON v.id = stl.variant_id AND v.tenant_id = stl.tenant_id
        WHERE stl.tenant_id = ? AND stl.transfer_id = ?
        ORDER BY stl.created_at ASC`,
       [fbId, fbCode, fbId, tenantId, transferId],
     );
 
-    const lines: StockTransferLine[] = lineRows.map((l) => ({
+    const lines: StockTransferLine[] = lineRows.map((l) => {
+      const variantId = l.variantId ?? l.variant_id ?? null;
+      const label = variantLabelOf({ size: l.variantSize ?? l.variant_size, colour: l.variantColour ?? l.variant_colour });
+      const baseName = l.itemName ?? l.item_name;
+      return {
       id: l.id,
       transferId: l.transferId ?? l.transfer_id,
       itemId: l.itemId ?? l.item_id,
-      itemName: l.itemName ?? l.item_name,
+      variantId,
+      variantLabel: label || null,
+      itemName: label ? `${baseName} (${label})` : baseName,
       itemSku: l.itemSku ?? l.item_sku,
       itemBarcode: l.itemBarcode ?? l.item_barcode,
       qtyMilli: Number(l.qtyMilli ?? l.qty_milli ?? 0),
@@ -609,8 +847,11 @@ export function registerStockTransfers(r: Router) {
       unit: l.unit || 'pcs',
       batchNo: l.batchNo ?? l.batch_no ?? null,
       expiry: l.expiry ?? null,
-      availableStockMilli: Number(l.availableStockMilli ?? l.available_stock_milli ?? 0),
-    }));
+      availableStockMilli: variantId
+        ? Number(l.variantStockMilli ?? l.variant_stock_milli ?? 0)
+        : Number(l.availableStockMilli ?? l.available_stock_milli ?? 0),
+    };
+    });
 
     // Fetch associated stock movements for both source and destination branches
     const moves = await ctx.db.query<any>(
@@ -834,6 +1075,53 @@ export function registerStockTransfers(r: Router) {
           throw bad(`Product with ID ${itemId} was not found or is inactive.`);
         }
 
+        // Products with sizes / colours are transferred per variant (each size has its own stock).
+        const variantId = item.variantId ? String(item.variantId).trim() : '';
+        if (variantId) {
+          const v = await q.one<any>(
+            `SELECT v.id, v.product_id, v.size, v.colour, v.stock_milli, v.active, i.branch_id
+             FROM variants v JOIN items i ON i.id = v.product_id AND i.tenant_id = v.tenant_id
+             WHERE v.tenant_id = ? AND v.id = ?`,
+            [tenantId, variantId],
+          );
+          if (!v || v.active === false) {
+            throw bad(`The selected size of "${itemRow.name}" was not found or is inactive.`);
+          }
+          const label = variantLabelOf(v);
+          const vName = label ? `${itemRow.name} (${label})` : itemRow.name;
+          if ((v.branchId ?? v.branch_id) !== fromBranchId) {
+            throw bad(`"${vName}" does not belong to source branch ${fb.name} (${fb.code}).`);
+          }
+          if (seenItems.has(`v:${variantId}`)) {
+            throw bad(`Duplicate product "${vName}" in transfer list. Please consolidate quantities into one row.`);
+          }
+          seenItems.add(`v:${variantId}`);
+          const vStock = Number(v.stockMilli ?? v.stock_milli ?? 0);
+          if (vStock <= 0) {
+            throw bad(`Cannot transfer "${vName}": 0 available stock at source branch ${fb.name} (${fb.code}).`);
+          }
+          if (vStock < qtyMilli) {
+            throw bad(
+              `Insufficient stock for "${vName}" at source branch ${fb.name} (${fb.code}). Available: ${(vStock / 1000).toLocaleString('en-IN')}, Requested: ${qty.toLocaleString('en-IN')}`,
+            );
+          }
+          await q.exec(
+            `INSERT INTO stock_transfer_lines (
+              id, tenant_id, transfer_id, item_id, variant_id, qty_milli, received_qty_milli, discrepancy_milli, unit, batch_no, expiry, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, now())`,
+            [newId('trfl'), tenantId, transferId, v.productId ?? v.product_id, variantId, qtyMilli, item.unit || itemRow.unit || 'pcs', item.batchNo || null, item.expiry || null],
+          );
+          continue;
+        }
+
+        const hasVariants = await q.one(
+          'SELECT 1 FROM variants WHERE tenant_id = ? AND product_id = ? AND active = true LIMIT 1',
+          [tenantId, itemId],
+        );
+        if (hasVariants) {
+          throw bad(`"${itemRow.name}" has sizes / colours. Please choose which size to transfer.`, 'VARIANT_REQUIRED');
+        }
+
         const productKey = itemRow.sku ? `sku:${String(itemRow.sku).trim().toUpperCase()}` : (itemRow.barcode ? `bc:${String(itemRow.barcode).trim()}` : `name:${String(itemRow.name).trim().toLowerCase()}`);
         if (seenItems.has(itemId) || seenItems.has(productKey)) {
           throw bad(`Duplicate product "${itemRow.name}" in transfer list. Please consolidate quantities into one row.`);
@@ -991,6 +1279,34 @@ export function registerStockTransfers(r: Router) {
         const lineBatchNo = line.batchNo ?? line.batch_no ?? null;
         const lineExpiry = line.expiry ?? null;
         const required = Number(line.qtyMilli ?? line.qty_milli);
+        const lineVariantId = line.variantId ?? line.variant_id ?? null;
+
+        if (lineVariantId) {
+          // Size / colour line: take the stock out of that variant at the source branch.
+          const v = await q.one<any>(
+            'SELECT id, product_id, size, colour, stock_milli FROM variants WHERE id = ? AND tenant_id = ? FOR UPDATE',
+            [lineVariantId, tenantId],
+          );
+          const label = variantLabelOf(v);
+          const vName = label ? `${lineItemName} (${label})` : lineItemName;
+          const vStock = Number(v?.stockMilli ?? v?.stock_milli ?? 0);
+          if (!v || vStock < required) {
+            throw bad(
+              `Cannot dispatch: stock for "${vName}" dropped below transfer quantity at ${fromBranchCode}. Available: ${vStock / 1000}, Required: ${required / 1000}`,
+            );
+          }
+          await q.exec(
+            `INSERT INTO stock_moves (
+              id, tenant_id, branch_id, item_id, variant_id, location, qty_milli, kind, ref_type, ref_id, ref_line_id, batch_no, expiry, reason, notes, user_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 'stock_transfer', ?, ?, ?, ?, 'Stock transfer dispatch out', ?, ?, now())`,
+            [
+              newId('sm'), tenantId, fromBranchId, v.productId ?? v.product_id, v.id, fromBranchCode, -required,
+              transferId, line.id, lineBatchNo, lineExpiry, `Transferred to ${toBranchCode} (${transferNumber})`, ctx.user!.id,
+            ],
+          );
+          await q.exec('UPDATE variants SET stock_milli = stock_milli - ?, updated_at = now() WHERE id = ? AND tenant_id = ?', [required, v.id, tenantId]);
+          continue;
+        }
 
         const lineItemRow = await q.one<any>(
           `SELECT sku, barcode, name FROM items WHERE id = ? AND tenant_id = ?`,
@@ -1222,6 +1538,23 @@ export function registerStockTransfers(r: Router) {
 
       let hasDiscrepancy = false;
       const receivedDestItemIds: string[] = [];
+      // Prices the receiver confirmed for products / sizes that are new to the destination branch.
+      const priceMap = new Map<string, NewItemPrices>();
+      const toMinor = (v: unknown): number | undefined => {
+        if (v === undefined || v === null || v === '') return undefined;
+        const n = Math.round(Number(v));
+        if (!Number.isFinite(n) || n < 0) throw bad('Prices for new products must be zero or more.');
+        return n;
+      };
+      for (const p of Array.isArray(body.newItems) ? body.newItems : []) {
+        if (!p?.lineId) continue;
+        priceMap.set(String(p.lineId), {
+          costMinor: toMinor(p.costMinor),
+          priceMinor: toMinor(p.priceMinor),
+          mrpMinor: p.mrpMinor === null ? null : toMinor(p.mrpMinor),
+        });
+      }
+      const rc: ReceiveCtx = { usedBarcodes: await collectTenantBarcodes(q, tenantId), createdCategories: [] };
       const receiptMap = new Map<string, { receivedQtyMilli: number; discrepancyReason?: string }>();
 
       for (const rItem of itemReceipts) {
@@ -1280,9 +1613,17 @@ export function registerStockTransfers(r: Router) {
         // Calculate delta to add to destination branch
         const deltaToAddMilli = newReceivedMilli - previouslyReceivedMilli;
 
-        // Received stock always goes into the DESTINATION branch's own product record ("big box"),
-        // never under the source branch's item id. Barcodes from the source are linked to that record.
-        const destItemId = await resolveDestinationItem(q, tenantId, toBranchId, lineItemId);
+        // Received stock always goes into the DESTINATION branch's own product record (and its own
+        // size / colour variant), never under the source branch's ids. Records that the destination
+        // does not have yet are created with NEW barcodes, so a barcode never points at two branches.
+        const lineVariantId = line.variantId ?? line.variant_id ?? null;
+        const linePrices = priceMap.get(line.id);
+        const destItem = await resolveDestinationItem(q, tenantId, toBranchId, lineItemId, rc, lineVariantId ? undefined : linePrices);
+        const destItemId = destItem.id;
+        const destVariant = lineVariantId
+          ? await resolveDestinationVariant(q, tenantId, toBranchId, destItemId, lineVariantId, rc, linePrices)
+          : null;
+        const destVariantId = destVariant?.id ?? null;
         receivedDestItemIds.push(destItemId);
 
         if (deltaToAddMilli > 0) {
@@ -1290,13 +1631,14 @@ export function registerStockTransfers(r: Router) {
           const moveId = newId('sm');
           await q.exec(
             `INSERT INTO stock_moves (
-              id, tenant_id, branch_id, item_id, location, qty_milli, kind, ref_type, ref_id, ref_line_id, batch_no, expiry, reason, notes, user_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'transfer', 'stock_transfer', ?, ?, ?, ?, 'Stock transfer accepted - received at destination', ?, ?, now())`,
+              id, tenant_id, branch_id, item_id, variant_id, location, qty_milli, kind, ref_type, ref_id, ref_line_id, batch_no, expiry, reason, notes, user_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 'stock_transfer', ?, ?, ?, ?, 'Stock transfer accepted - received at destination', ?, ?, now())`,
             [
               moveId,
               tenantId,
               toBranchId,
               destItemId,
+              destVariantId,
               toBranchCode,
               deltaToAddMilli, // Positive movement at destination branch
               transferId,
@@ -1309,18 +1651,20 @@ export function registerStockTransfers(r: Router) {
           );
         }
 
-        // Link the source product's barcodes to the destination's own product, so scanning the
-        // Anna Nagar barcode at Main finds Main's record. Barcodes the branch already uses are left alone.
-        await linkSourceBarcodesToDestination(q, tenantId, toBranchId, lineItemId, destItemId);
+        if (destVariantId && deltaToAddMilli > 0) {
+          await q.exec('UPDATE variants SET stock_milli = stock_milli + ?, updated_at = now() WHERE id = ? AND tenant_id = ?', [deltaToAddMilli, destVariantId, tenantId]);
+        }
 
         // Update line record
         await q.exec(
           `UPDATE stock_transfer_lines
            SET received_qty_milli = ?,
                discrepancy_milli = ?,
-               discrepancy_reason = ?
+               discrepancy_reason = ?,
+               dest_item_id = ?,
+               dest_variant_id = ?
            WHERE id = ?`,
-          [newReceivedMilli, discrepancyMilli, lineReason, line.id],
+          [newReceivedMilli, discrepancyMilli, lineReason, destItemId, destVariantId, line.id],
         );
       }
 
@@ -1352,12 +1696,14 @@ export function registerStockTransfers(r: Router) {
           toBranch: toBranchCode,
           finalStatus,
           hasDiscrepancy,
+          createdCategories: rc.createdCategories,
         },
       });
 
       return {
         success: true,
         status: finalStatus,
+        createdCategories: rc.createdCategories,
         message: hasDiscrepancy
           ? `Transfer ${transferNumber} accepted with shortages recorded.`
           : `Transfer ${transferNumber} accepted in full. Stock updated for both branches.`,
@@ -1405,23 +1751,29 @@ export function registerStockTransfers(r: Router) {
 
         for (const dm of dispatchMoves) {
           const moveId = newId('sm');
+          const dmVariantId = dm.variantId ?? dm.variant_id ?? null;
+          const restoreMilli = Math.abs(Number(dm.qtyMilli ?? dm.qty_milli)); // Re-credit source branch exactly what was deducted
           await q.exec(
             `INSERT INTO stock_moves (
-              id, tenant_id, branch_id, item_id, location, qty_milli, kind, ref_type, ref_id, ref_line_id, reason, notes, user_id, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'transfer', 'stock_transfer_reversal', ?, ?, 'Stock transfer cancellation reversal', ?, ?, now())`,
+              id, tenant_id, branch_id, item_id, variant_id, location, qty_milli, kind, ref_type, ref_id, ref_line_id, reason, notes, user_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'transfer', 'stock_transfer_reversal', ?, ?, 'Stock transfer cancellation reversal', ?, ?, now())`,
             [
               moveId,
               tenantId,
               dm.branchId ?? dm.branch_id ?? fromBranchIdRev,
               dm.itemId ?? dm.item_id,
+              dmVariantId,
               dm.location ?? fromBranchCodeRev,
-              Math.abs(Number(dm.qtyMilli ?? dm.qty_milli)), // Re-credit source branch exactly what was deducted
+              restoreMilli,
               transferId,
               dm.refLineId ?? dm.ref_line_id,
               `Reversal due to cancellation of ${transferNumber}`,
               ctx.user!.id,
             ],
           );
+          if (dmVariantId) {
+            await q.exec('UPDATE variants SET stock_milli = stock_milli + ?, updated_at = now() WHERE id = ? AND tenant_id = ?', [restoreMilli, dmVariantId, tenantId]);
+          }
         }
 
         const cancelledItemIds = dispatchMoves.map((dm: any) => dm.itemId ?? dm.item_id).filter(Boolean);

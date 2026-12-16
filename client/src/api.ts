@@ -2164,10 +2164,30 @@ export const dispatchStockTransfer = (id: string) =>
     { method: 'POST' }
   );
 
+/** A transferred product / size that the receiving branch does not stock yet. */
+export interface TransferNewItem {
+  lineId: string;
+  itemName: string;
+  productName: string;
+  variantLabel: string | null;
+  isNewProduct: boolean;
+  isNewSize: boolean;
+  costMinor: number;
+  priceMinor: number;
+  mrpMinor: number | null;
+  missingCategories: string[];
+}
+
+export const getStockTransferReceivePreview = (id: string) =>
+  api<{ toBranch: string; newItems: TransferNewItem[] }>(
+    `/api/stock-transfers/${encodeURIComponent(id)}/receive-preview`
+  );
+
 export const receiveStockTransfer = (
   id: string,
   data?: {
     lines?: { lineId: string; receivedQty?: number; receivedQtyMilli?: number; discrepancyReason?: string }[];
+    newItems?: { lineId: string; costMinor?: number; priceMinor?: number; mrpMinor?: number | null }[];
     notes?: string;
   }
 ) =>
