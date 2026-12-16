@@ -467,6 +467,11 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
         await loadTransfersList({ isRefresh: true });
       }
     } catch (err: any) {
+      if (err?.code === 'NEW_ITEMS_CONFIRMATION_REQUIRED') {
+        // Something is new to this branch: open the receive screen to confirm barcodes and prices
+        await handleDirectReceive(id);
+        return;
+      }
       showToastRef.current(err.message || 'Failed to accept transfer', 'error');
     } finally {
       setSubmittingAcceptId(null);
@@ -842,6 +847,12 @@ export const StockTransferView: React.FC<StockTransferViewProps> = ({
       onReloadItems?.();
       handleViewTransferDetails(detailedTransfer.id);
     } catch (err: any) {
+      if (err?.code === 'NEW_ITEMS_CONFIRMATION_REQUIRED' && detailedTransfer) {
+        // The branch's products changed since the screen opened: reload the new-products list
+        await loadReceiveNewItems(detailedTransfer.id).catch(() => {});
+        showToast('Some products are new to this store. Please check the prices below and confirm again.', 'info');
+        return;
+      }
       showToast(err.message || 'Failed to receive transfer', 'error');
     } finally {
       setSubmittingReceive(false);

@@ -161,7 +161,10 @@ export async function api<T = any>(path: string, options: RequestInit = {}): Pro
   }
 
   if (!res.ok) {
-    throw new Error(data?.error?.message || data?.message || `HTTP Error ${res.status}`);
+    const err = new Error(data?.error?.message || data?.message || `HTTP Error ${res.status}`) as Error & { code?: string; status?: number };
+    err.code = data?.error?.code || data?.code;
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }

@@ -1555,6 +1555,33 @@ export function registerStockTransfers(r: Router) {
         });
       }
       const rc: ReceiveCtx = { usedBarcodes: await collectTenantBarcodes(q, tenantId), createdCategories: [] };
+
+      // Products / sizes that the destination branch does not stock yet are only created after the
+      // receiver has confirmed them (new barcodes, prices) in the receive screen. An older screen or
+      // app that accepts in one click gets an error instead of silently creating products.
+      const unconfirmed: string[] = [];
+      for (const line of lines) {
+        const src = await q.one<any>('SELECT * FROM items WHERE id = ? AND tenant_id = ?', [line.itemId ?? line.item_id, tenantId]);
+        if (!src) continue;
+        const lineVariantId = line.variantId ?? line.variant_id ?? null;
+        const sv = lineVariantId ? await q.one<any>('SELECT * FROM variants WHERE id = ? AND tenant_id = ?', [lineVariantId, tenantId]) : null;
+        const destItem = await findDestinationItem(q, tenantId, toBranchId, src);
+        const destVariant = sv && destItem
+          ? ((sv.productId ?? sv.product_id) === destItem.id ? { id: sv.id } : await findDestinationVariant(q, tenantId, destItem.id, sv))
+          : null;
+        const isNew = !destItem || (Boolean(sv) && !destVariant);
+        if (isNew && !priceMap.has(line.id)) {
+          const label = variantLabelOf(sv);
+          unconfirmed.push(label ? `${src.name} (${label})` : src.name);
+        }
+      }
+      if (unconfirmed.length > 0) {
+        throw conflict(
+          `${unconfirmed.join(', ')} ${unconfirmed.length === 1 ? 'is' : 'are'} new to ${tb?.name || toBranchCode}. Please refresh the page and click Receive Stock again to confirm the new barcodes and prices.`,
+          'NEW_ITEMS_CONFIRMATION_REQUIRED',
+          { items: unconfirmed },
+        );
+      }
       const receiptMap = new Map<string, { receivedQtyMilli: number; discrepancyReason?: string }>();
 
       for (const rItem of itemReceipts) {
